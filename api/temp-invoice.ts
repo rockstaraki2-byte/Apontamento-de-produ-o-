@@ -35,6 +35,10 @@ function normalizeProductName(value: unknown): string {
   return normalizeName(value).replace(/^\d+\s+/, "").trim();
 }
 
+function productReference(value: unknown): string {
+  return cleanCode(value).match(/^\s*(\d+)\s*[-–]/)?.[1] || "";
+}
+
 function cleanCode(value: unknown): string {
   return String(value ?? "").trim();
 }
@@ -340,6 +344,51 @@ async function inspect(db: any, manifest: any) {
       })),
   );
 
+  const invoiceNumbers = unique(manifest.lines.map((line: any) => line.invoiceNumber));
+  const deliveryNumbers = unique(manifest.lines.map((line: any) => line.deliveryNumber));
+  const [invoiceSnapshots, deliverySnapshots] = await Promise.all([
+    Promise.all(invoiceNumbers.map((invoiceNumber) =>
+      db.collection("logs").where("tenantId", "==", TENANT_ID).where("invoiceNumber", "==", invoiceNumber).get(),
+    )),
+    Promise.all(deliveryNumbers.map((deliveryNumber) =>
+      db.collection("logs").where("tenantId", "==", TENANT_ID).where("deliveryNumber", "==", deliveryNumber).get(),
+    )),
+  ]);
+  const documentLogsById = new Map<string, any>();
+  for (const snapshot of [...invoiceSnapshots, ...deliverySnapshots]) {
+    for (const entry of snapshot.docs) {
+      const log = entry.data();
+      if (
+        log.tenantId === TENANT_ID &&
+        ["FATURAMENTO", "CANCELAMENTO_FATURAMENTO"].includes(log.type)
+      ) {
+        documentLogsById.set(entry.id, { ...log, _docId: entry.id });
+      }
+    }
+  }
+  const orderById = new Map<string, any>();
+  for (const entry of tenantOrders.docs) {
+    const order = entry.data();
+    if (order.tenantId === TENANT_ID) orderById.set(String(order.id ?? entry.id), order);
+  }
+  const documentHistory = [...documentLogsById.values()].map((log: any) => {
+    const order = orderById.get(String(log.orderId));
+    const item = byId.get(String(log.itemId));
+    return {
+      documentId: log._docId,
+      orderId: log.orderId,
+      orderCode: cleanCode(order?.orderCode),
+      itemId: log.itemId,
+      productCode: cleanCode(item?.code),
+      type: log.type,
+      quantityInvoiced: log.quantityInvoiced,
+      invoiceNumber: cleanCode(log.invoiceNumber),
+      deliveryNumber: cleanCode(log.deliveryNumber),
+      invoiceNetAmount: log.invoiceNetAmount,
+      timestamp: log.timestamp,
+    };
+  });
+
   return {
     tenantId: TENANT_ID,
     documentName: manifest.documentName,
@@ -349,6 +398,7 @@ async function inspect(db: any, manifest: any) {
       productsFound: products.length,
       customersFound: customers.length,
       invoiceHistoryRows: histories.length,
+      matchingInvoiceOrDeliveryHistoryRows: documentHistory.length,
       excludedNonCommercialOrInvalidLines: manifest.excluded.length,
     },
     orders: orders.map((order: any) =>
@@ -357,6 +407,7 @@ async function inspect(db: any, manifest: any) {
     products,
     customers,
     history: histories,
+    documentHistory,
     excluded: manifest.excluded,
   };
 }
@@ -417,6 +468,18 @@ function selectOrderCandidate(
 
 async function apply(db: any, manifest: any, claims: any) {
   const { lines, documentName } = manifest;
+  const preflight = await inspect(db, manifest);
+  const duplicateDocumentLineKeys = new Set<string>();
+  for (const line of lines) {
+    const duplicate = (preflight.documentHistory || []).some((log: any) =>
+      log.type === "FATURAMENTO" &&
+      log.invoiceNumber === line.invoiceNumber &&
+      log.deliveryNumber === line.deliveryNumber &&
+      log.productCode === line.productCode &&
+      (!log.orderCode || log.orderCode === line.orderCode),
+    );
+    if (duplicate) duplicateDocumentLineKeys.add(line.lineKey);
+  }
   const logIds = new Map(lines.map((line: any) => [line.lineKey, "invoice-" + invoiceKey(documentName, line)]));
   const result = await db.runTransaction(async (transaction: any) => {
     const [orderSnapshots, itemSnapshots, markerSnapshots] = await Promise.all([
@@ -479,6 +542,10 @@ async function apply(db: any, manifest: any, claims: any) {
     const assignmentByLine = new Map<string, any>();
 
     for (const line of lines) {
+      if (duplicateDocumentLineKeys.has(line.lineKey)) {
+        outcomes.push({ lineKey: line.lineKey, orderCode: line.orderCode, productCode: line.productCode, action: "IGNORED", reason: "INVOICE_AND_DELIVERY_ALREADY_IN_BILLING_HISTORY", quantity: 0, balance: null });
+        continue;
+      }
       if (markerExists.get(line.lineKey)) {
         outcomes.push({ lineKey: line.lineKey, orderCode: line.orderCode, productCode: line.productCode, action: "IGNORED", reason: "DOCUMENT_LINE_ALREADY_RECONCILED", quantity: 0, balance: null });
         continue;
@@ -508,13 +575,20 @@ async function apply(db: any, manifest: any, claims: any) {
         ? exactProductCandidates
         : itemsByCode.get(line.productBaseCode) || [];
       if (productCandidates.length > 1) {
-        const exactName = productCandidates.filter(
-          (row: any) => normalizeProductName(row.data.name) === normalizeProductName(line.productDescription),
-        );
-        if (exactName.length === 1) productCandidates = exactName;
+        const lineReference = productReference(line.productDescription);
+        const referenceMatches = lineReference
+          ? productCandidates.filter((row: any) => productReference(row.data.name) === lineReference)
+          : [];
+        if (referenceMatches.length === 1) productCandidates = referenceMatches;
         else {
-          outcomes.push({ lineKey: line.lineKey, orderCode: line.orderCode, productCode: line.productCode, action: "PENDING", reason: "DUPLICATE_PRODUCT_CODE_REQUIRES_REVIEW", quantity: 0, balance: null });
-          continue;
+          const exactName = productCandidates.filter(
+            (row: any) => normalizeProductName(row.data.name) === normalizeProductName(line.productDescription),
+          );
+          if (exactName.length === 1) productCandidates = exactName;
+          else {
+            outcomes.push({ lineKey: line.lineKey, orderCode: line.orderCode, productCode: line.productCode, action: "PENDING", reason: "DUPLICATE_PRODUCT_CODE_REQUIRES_REVIEW", quantity: 0, balance: null });
+            continue;
+          }
         }
       }
 
