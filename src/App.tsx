@@ -16626,7 +16626,7 @@ export default function App() {
               currentUser.role === "GERENCIA") && (
               <Route
                 path="/financeiro"
-                element={<FinanceiroScreen db={db} currentUser={currentUser} />
+                element={<FinanceiroScreen db={db} currentUser={currentUser} />}
               />
             )}
             {(currentUser.id === "raul" || (currentUser.tenantId === "global" && currentUser.id !== "gerencia.cyrnedecor" && currentUser.role === "ADMIN")) && (
