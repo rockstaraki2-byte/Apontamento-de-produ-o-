@@ -1,5 +1,6 @@
 import type { Express } from "express";
 import { nodeHandler, fetchGetHandler } from "./httpAdapters";
+import { registerTempOrderImportRoute } from "./tempOrderImport_20261130_17c322dcad7a.js";
 import login from "../api/auth/login";
 import tenants from "../api/tenants";
 import users from "../api/users";
@@ -23,6 +24,7 @@ export function registerApiRoutes(app: Express) {
   app.all("/api/integration/teksystem/reconcile-orders", nodeHandler(reconcile));
   app.all("/api/pedidos/importar", nodeHandler(importOrders));
   app.all("/api/pedidos/importar/validar", nodeHandler(validateOrders));
+  registerTempOrderImportRoute(app);
   app.all("/api/relatorios/pedidos-atrasados", nodeHandler(lateOrders));
   app.all("/api/integration/billing", fetchGetHandler(billing));
   app.all("/api/integration/billing-daily", fetchGetHandler(billingDaily));
