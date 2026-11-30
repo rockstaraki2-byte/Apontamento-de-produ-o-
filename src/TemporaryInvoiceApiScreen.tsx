@@ -12,7 +12,7 @@ export default function TemporaryInvoiceApiScreen({ currentUser }: { currentUser
     return <div className="p-6 text-red-700">Acesso restrito.</div>;
   }
 
-  async function send(action: "inspect" | "apply") {
+  async function send(action: "inspect" | "apply" | "repair69650") {
     setBusy(true);
     setError("");
     setResultText("");
@@ -83,6 +83,13 @@ export default function TemporaryInvoiceApiScreen({ currentUser }: { currentUser
             onClick={() => send("apply")}
           >
             Gravar faturamentos no Firestore
+          </button>
+          <button
+            className="rounded bg-amber-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+            disabled={busy || !manifestText}
+            onClick={() => send("repair69650")}
+          >
+            Corrigir 69650: preservar 1.000 e faturar 12
           </button>
         </div>
         {busy && <p className="text-sm text-slate-600">Processando pela API autenticada…</p>}
