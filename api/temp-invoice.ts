@@ -622,11 +622,16 @@ async function apply(db: any, manifest: any, claims: any) {
         continue;
       }
 
+      // For an existing matched order line, its itemId is the strongest
+      // catalog reference and safely disambiguates duplicate product codes.
+      const orderItem = selected.order
+        ? itemsById.get(String(selected.order.data.itemId))
+        : undefined;
       const exactProductCandidates = itemsByCode.get(line.productCode) || [];
       let productCandidates = exactProductCandidates.length
         ? exactProductCandidates
         : itemsByCode.get(line.productBaseCode) || [];
-      if (productCandidates.length > 1) {
+      if (!orderItem && productCandidates.length > 1) {
         const lineReference = productReference(line.productDescription);
         const referenceMatches = lineReference
           ? productCandidates.filter((row: any) => productReference(row.data.name) === lineReference)
@@ -644,7 +649,7 @@ async function apply(db: any, manifest: any, claims: any) {
         }
       }
 
-      let product = productCandidates[0]?.data || productToCreate.get(line.productBaseCode);
+      let product = orderItem || productCandidates[0]?.data || productToCreate.get(line.productBaseCode);
       if (!product) {
         const productId = makeId(productToCreate.size);
         product = {
