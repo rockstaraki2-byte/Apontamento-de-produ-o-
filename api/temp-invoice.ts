@@ -961,6 +961,130 @@ async function apply(db: any, manifest: any, claims: any) {
   };
 }
 
+async function repair69650(db: any, manifest: any) {
+  if (manifest.documentName !== "Faturados 30 nov(1).pdf") {
+    throw new ApiError("REPAIR_DOCUMENT_MISMATCH", 409);
+  }
+  const matchingLines = manifest.lines.filter((line: any) =>
+    line.orderCode === "69650" &&
+    line.productCode === "2839.8" &&
+    line.deliveryNumber === "70274" &&
+    line.quantity === 1012 &&
+    Math.abs(line.unitPrice - 1.8) <= 0.0002,
+  );
+  if (matchingLines.length !== 1) throw new ApiError("REPAIR_LINE_MISMATCH", 409);
+  const line = matchingLines[0];
+  const invoiceLogId = "invoice-" + invoiceKey(manifest.documentName, line);
+  const invoiceLogRef = db.collection("logs").doc(invoiceLogId);
+  const markerRef = db.collection("billingReconciliationKeys").doc(invoiceLogId);
+
+  return db.runTransaction(async (transaction: any) => {
+    const orderSnapshot = await transaction.get(
+      db.collection("orders")
+        .where("tenantId", "==", TENANT_ID)
+        .where("orderCode", "==", "69650"),
+    );
+    const orderCandidates = orderSnapshot.docs.filter((entry: any) => {
+      const order = entry.data();
+      return Number(order.customerId) === 248 && Number(order.itemId) === 2839;
+    });
+    if (orderCandidates.length !== 1) throw new ApiError("REPAIR_ORDER_NOT_UNIQUE", 409);
+    const orderDocument = orderCandidates[0];
+    const orderRef = orderDocument.ref;
+    const order = orderDocument.data();
+    const orderId = Number(order.id ?? orderDocument.id);
+    const [invoiceSnapshot, markerSnapshot, historySnapshot] = await Promise.all([
+      transaction.get(invoiceLogRef),
+      transaction.get(markerRef),
+      transaction.get(
+        db.collection("logs")
+          .where("tenantId", "==", TENANT_ID)
+          .where("orderId", "==", orderId),
+      ),
+    ]);
+    if (!invoiceSnapshot.exists || !markerSnapshot.exists) {
+      throw new ApiError("REPAIR_INVOICE_RECORD_NOT_FOUND", 409);
+    }
+    const currentLog = invoiceSnapshot.data() || {};
+    if (
+      order.tenantId !== TENANT_ID ||
+      cleanCode(order.orderCode) !== "69650" ||
+      Number(order.totalQuantity) !== 2012 ||
+      Number(order.invoicedQuantity) !== 2012 ||
+      cleanCode(order.status) !== "FATURADO" ||
+      currentLog.tenantId !== TENANT_ID ||
+      Number(currentLog.orderId) !== orderId ||
+      cleanCode(currentLog.invoiceDocument) !== manifest.documentName ||
+      cleanCode(currentLog.invoiceLineKey) !== line.lineKey ||
+      cleanCode(currentLog.deliveryNumber) !== "70274" ||
+      Number(currentLog.quantityInvoiced) !== 1012 ||
+      Math.abs(Number(currentLog.invoiceNetAmount) - 1821.6) > 0.01 ||
+      markerSnapshot.data()?.tenantId !== TENANT_ID
+    ) {
+      throw new ApiError("REPAIR_CURRENT_STATE_MISMATCH", 409);
+    }
+
+    const priorInvoices = historySnapshot.docs
+      .filter((entry: any) => entry.id !== invoiceLogId)
+      .map((entry: any) => entry.data())
+      .filter((log: any) =>
+        log.tenantId === TENANT_ID &&
+        log.type === "FATURAMENTO" &&
+        Number(log.itemId) === 2839 &&
+        cleanCode(log.deliveryNumber) === "70274" &&
+        Number(log.quantityInvoiced) === 1000 &&
+        Math.abs(Number(log.invoiceNetAmount) - 1800) <= 0.01 &&
+        Math.abs(Number(log.invoiceUnitPrice) - 1.8) <= 0.0002,
+      );
+    if (priorInvoices.length !== 1) throw new ApiError("REPAIR_PRIOR_HISTORY_NOT_UNIQUE", 409);
+
+    const loggedAfterRepair = historySnapshot.docs.reduce((sum: number, entry: any) => {
+      const log = entry.data();
+      if (log.tenantId !== TENANT_ID) return sum;
+      if (log.type === "FATURAMENTO") {
+        const quantity = entry.id === invoiceLogId ? 12 : Number(log.quantityInvoiced || 0);
+        return sum + quantity;
+      }
+      if (log.type === "CANCELAMENTO_FATURAMENTO") return sum - Number(log.quantityInvoiced || 0);
+      return sum;
+    }, 0);
+    if (Math.abs(loggedAfterRepair - 1012) > 0.0001) {
+      throw new ApiError("REPAIR_BILLED_TOTAL_MISMATCH", 409);
+    }
+
+    transaction.update(invoiceLogRef, {
+      quantityInvoiced: 12,
+      documentQuantity: 1012,
+      quantityPreviouslyBilledForDocument: 1000,
+      invoiceGrossAmount: 21.6,
+      invoiceDiscountAmount: 0,
+      invoiceNetAmount: 21.6,
+    });
+    transaction.update(orderRef, {
+      totalQuantity: 1012,
+      ...(order.quantityScaled !== undefined ? { quantityScaled: scaled(1012) } : {}),
+      invoicedQuantity: 1012,
+      status: "FATURADO",
+      isActive: false,
+      _alreadyDeducted: true,
+    });
+
+    return {
+      tenantId: TENANT_ID,
+      sourceDocument: manifest.documentName,
+      action: "REPAIRED",
+      orderCode: "69650",
+      itemId: Number(order.itemId),
+      priorInvoiceQuantityPreserved: 1000,
+      correctedDocumentInvoiceQuantity: 12,
+      orderQuantityBeforeRepair: 2012,
+      orderQuantityAfterRepair: 1012,
+      billedQuantityAfterRepair: 1012,
+      correctedInvoiceNetAmount: 21.6,
+    };
+  });
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
 
@@ -979,6 +1103,9 @@ export default async function handler(req: any, res: any) {
 
     if (action === "inspect") {
       return res.status(200).json(await inspect(db, manifest));
+    }
+    if (action === "repair69650") {
+      return res.status(200).json(await repair69650(db, manifest));
     }
     if (action === "apply") {
       const result = await apply(db, manifest, claims);
