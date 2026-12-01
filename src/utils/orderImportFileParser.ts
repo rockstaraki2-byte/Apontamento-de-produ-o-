@@ -401,21 +401,44 @@ const TABLE_COLUMNS = {
   observation: ["Observacao do Item", "Observacoes do Item", "Observacao", "Observacoes", "Item Notes"],
 };
 
+type TableColumnIndexes = Record<keyof typeof TABLE_COLUMNS, number>;
+
+function readTableColumnIndexes(header: string[]): TableColumnIndexes {
+  return Object.fromEntries(
+    Object.entries(TABLE_COLUMNS).map(([key, aliases]) => [key, findColumn(header, aliases)]),
+  ) as TableColumnIndexes;
+}
+
+function findTableHeaderIndex(rows: string[][]): number {
+  return rows.findIndex((row) => {
+    const columns = readTableColumnIndexes(row);
+    return columns.orderCode >= 0 && (columns.itemCode >= 0 || columns.description >= 0) &&
+      columns.quantity >= 0 && columns.unitPrice >= 0;
+  });
+}
+
 function parseTableRows(rows: string[][]): OrderImportInput[] {
-  const headerIndex = rows.findIndex((row) => row.some(Boolean));
+  const headerIndex = findTableHeaderIndex(rows);
+  if (headerIndex < 0) throw new Error("Não encontrei um cabeçalho tabular com pedido, produto, quantidade e preço unitário.");
   const headers = rows[headerIndex] || [];
-  const columns = Object.fromEntries(
-    Object.entries(TABLE_COLUMNS).map(([key, aliases]) => [key, findColumn(headers, aliases)]),
-  ) as Record<keyof typeof TABLE_COLUMNS, number>;
+  const columns = readTableColumnIndexes(headers);
   if (columns.orderCode < 0) throw new Error("Não encontrei uma coluna de número/código do pedido nem o marcador 'Pedido de Venda'.");
   if (columns.itemCode < 0 && columns.description < 0) throw new Error("Inclua uma coluna de código ou descrição do produto.");
   if (columns.quantity < 0 || columns.unitPrice < 0) throw new Error("Inclua as colunas Quantidade e Preço Unitário.");
 
   const orders = new Map<string, OrderImportInput>();
+  let currentOrderCode = "";
   for (let rowIndex = headerIndex + 1; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex];
-    const code = cleanCell(row[columns.orderCode]);
-    if (!code) continue;
+    const orderCodeInRow = cleanCell(row[columns.orderCode]);
+    const itemCode = columns.itemCode >= 0 ? cleanCell(row[columns.itemCode]) : "";
+    const description = columns.description >= 0 ? cleanCell(row[columns.description]) : "";
+    const quantity = parseLocaleNumber(row[columns.quantity]);
+    const unitPrice = parseLocaleNumber(row[columns.unitPrice]);
+    const hasItemData = Boolean(itemCode || description || quantity !== undefined || unitPrice !== undefined);
+    if (orderCodeInRow) currentOrderCode = orderCodeInRow;
+    else if (!currentOrderCode || !hasItemData) continue;
+    const code = currentOrderCode;
     let order = orders.get(code);
     if (!order) {
       order = { codigoPedido: code, itens: [] };
@@ -435,11 +458,7 @@ function parseTableRows(rows: string[][]): OrderImportInput[] {
     const orderNotes = columns.orderNotes >= 0 ? cleanCell(row[columns.orderNotes]) : "";
     if (orderNotes) order.observacoes = orderNotes;
 
-    const itemCode = columns.itemCode >= 0 ? cleanCell(row[columns.itemCode]) : "";
-    const description = columns.description >= 0 ? cleanCell(row[columns.description]) : "";
-    const quantity = parseLocaleNumber(row[columns.quantity]);
-    const unitPrice = parseLocaleNumber(row[columns.unitPrice]);
-    if (!itemCode && !description && quantity === undefined && unitPrice === undefined) continue;
+    if (!hasItemData) continue;
     const item: OrderItemImportInput = {
       codigoOriginal: itemCode || undefined,
       codigoProduto: itemCode ? itemCode.split(".")[0] : undefined,
@@ -489,17 +508,20 @@ export function parseOrderImportCsvText(text: string): OrderImportPayload {
 export async function parseOrderImportWorkbook(buffer: ArrayBuffer): Promise<OrderImportPayload> {
   const XLSX = await import("xlsx");
   const workbook = XLSX.read(buffer, { cellDates: true });
+  let firstNonEmptySheetRows: string[][] | null = null;
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
     const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: "", blankrows: false });
     if (!rows.length) continue;
-    try {
-      return parseOrderImportRows(rows);
-    } catch (error) {
-      if (sheetName === workbook.SheetNames[workbook.SheetNames.length - 1]) throw error;
+    const normalized = normalizeRows(rows);
+    if (!normalized.length) continue;
+    firstNonEmptySheetRows ||= normalized;
+    if (normalized.some((row) => markerOrderCode(row)) || findTableHeaderIndex(normalized) >= 0) {
+      return parseOrderImportRows(normalized);
     }
   }
+  if (firstNonEmptySheetRows) return parseOrderImportRows(firstNonEmptySheetRows);
   throw new Error("Não encontrei dados em nenhuma aba da planilha.");
 }
 
