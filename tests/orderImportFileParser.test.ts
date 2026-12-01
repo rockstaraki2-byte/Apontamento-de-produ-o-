@@ -52,14 +52,22 @@ test("fills an item whose amount cells wrap onto a following report row", () => 
     reportRow({ 0: "Item", 7: "Descrição do Item", 28: "Família", 32: "Und", 38: "Quant.", 41: "Vlr.Unit.", 46: "Total Bruto", 52: "Desconto", 56: "Total Liq." }),
     reportRow({ 0: "3385.3", 7: "PÉ ZEUS ALTURA ESPECIAL" }),
     reportRow({ 0: "25 CM", 21: "GERENCIAL", 25: "UN", 31: "100", 34: "17,00", 39: "1.700,00", 45: "51,00", 49: "1.649,00" }),
+    reportRow({ 8: "Pedido de Venda 9003" }),
+    reportRow({ 0: "Cliente....:", 4: "47 - Cliente Exemplo" }),
+    reportRow({ 0: "Item", 7: "Descrição do Item", 28: "Família", 32: "Und", 38: "Quant.", 41: "Vlr.Unit.", 46: "Total Bruto", 52: "Desconto", 56: "Total Liq." }),
+    reportRow({ 0: "3386.3", 7: "PÉ ZEUS ALTURA SUPERIOR" }),
+    reportRow({ 0: "25 CM", 23: "GERENCIAL", 29: "UN", 35: "100", 38: "17,00", 43: "1.700,00", 49: "51,00", 53: "1.649,00" }),
   ];
-  const order = parseOrderImportRows(rows).pedidos?.[0];
+  const parsed = parseOrderImportRows(rows).pedidos || [];
+  const order = parsed[0];
   const item = order?.itens?.[0];
   assert.equal(item?.codigoOriginal, "3385.3");
   assert.equal(item?.familia, "GERENCIAL");
   assert.equal(item?.quantidade, 100);
   assert.equal(item?.precoUnitario, 17);
   assert.equal(item?.descontoPercentual, 3);
+  assert.equal(parsed[1].itens?.[0].quantidade, 100);
+  assert.equal(parsed[1].itens?.[0].precoUnitario, 17);
 });
 
 test("parses a semicolon CSV table with quoted descriptions and Brazilian decimals", () => {
@@ -76,6 +84,16 @@ test("parses a semicolon CSV table with quoted descriptions and Brazilian decima
   assert.equal(order?.itens?.[0].precoUnitario, 50);
   assert.equal(order?.itens?.[0].descontoPercentual, 5);
   assert.equal(order?.itens?.[0].observacoes, "C/ CHAPA MAIOR");
+});
+
+test("keeps a free-text order reference inside a table observation", () => {
+  const csv = [
+    "Pedido;Código do Cliente;Nome do Cliente;Código do Item;Descrição;Família;Quantidade;Preço Unitário;Observação do Item",
+    "9104;47;Loja Exemplo;12.3;Base tubular;GERENCIAL;1;50,00;Reposição do Pedido de Venda 9000",
+  ].join("\n");
+  const order = parseOrderImportCsvText(csv).pedidos?.[0];
+  assert.equal(order?.codigoPedido, "9104");
+  assert.equal(order?.itens?.[0].observacoes, "Reposição do Pedido de Venda 9000");
 });
 
 test("finds a table header below a title and carries merged order codes across item rows", () => {
