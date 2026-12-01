@@ -1713,17 +1713,131 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
     runSync();
   };
 
+  const syncProductionBatchFulfillment = async (updatedOrders: Order[] | Order) => {
+    if (isDemoMode) return;
+    const updates = Array.isArray(updatedOrders) ? updatedOrders : [updatedOrders];
+    const updatedOrderIds = new Set(updates.map((order) => order.id));
+    if (updatedOrderIds.size === 0) return;
+
+    const latestOrdersById = new Map<number, Order>(
+      orders.map((order): [number, Order] => [order.id, order]),
+    );
+    updates.forEach((order) => latestOrdersById.set(order.id, order));
+
+    const isFullyFulfilled = (order: Order | undefined) => {
+      if (!order) return false;
+      const totalQuantity = Number(order.totalQuantity) || 0;
+      return (
+        order.status === "FATURADO" ||
+        order.status === "EMBALADO" ||
+        (totalQuantity > 0 &&
+          ((Number(order.packedQuantity) || 0) >= totalQuantity ||
+            (Number(order.invoicedQuantity) || 0) >= totalQuantity))
+      );
+    };
+
+    for (const batch of filteredProductionBatches) {
+      if (!batch.orderIds.some((orderId) => updatedOrderIds.has(orderId))) continue;
+
+      const checkedIds = new Set(batch.checkedOrderIds || []);
+      const autoCompletedIds = new Set(batch.autoCompletedOrderIds || []);
+      const newlyCompleted: number[] = [];
+      const reopened: number[] = [];
+
+      for (const orderId of batch.orderIds) {
+        const order = latestOrdersById.get(orderId);
+        if (isFullyFulfilled(order)) {
+          if (!checkedIds.has(orderId)) {
+            checkedIds.add(orderId);
+            autoCompletedIds.add(orderId);
+            newlyCompleted.push(orderId);
+          }
+        } else if (autoCompletedIds.has(orderId)) {
+          checkedIds.delete(orderId);
+          autoCompletedIds.delete(orderId);
+          reopened.push(orderId);
+        }
+      }
+
+      const requiredOrderIds = batch.orderIds.filter(
+        (orderId) => latestOrdersById.get(orderId)?.status !== "CANCELADO",
+      );
+      const isBatchComplete = requiredOrderIds.length > 0 && requiredOrderIds.every(
+        (orderId) => checkedIds.has(orderId) || isFullyFulfilled(latestOrdersById.get(orderId)),
+      );
+
+      let nextStatus = batch.status;
+      let autoCompletedByFulfillment = batch.autoCompletedByFulfillment || false;
+      let statusBeforeAutoCompletion = batch.statusBeforeAutoCompletion;
+      if (isBatchComplete && batch.status !== "CONCLUIDO") {
+        statusBeforeAutoCompletion = batch.status === "EM_PRODUCAO" ? "EM_PRODUCAO" : "PENDENTE";
+        nextStatus = "CONCLUIDO";
+        autoCompletedByFulfillment = true;
+      } else if (!isBatchComplete && batch.autoCompletedByFulfillment) {
+        nextStatus = batch.statusBeforeAutoCompletion || "PENDENTE";
+        autoCompletedByFulfillment = false;
+      }
+
+      const batchRef = doc(db, "productionBatches", String(batch.id));
+      if (reopened.length > 0) {
+        await updateDocFirebase(batchRef, {
+          checkedOrderIds: arrayRemove(...reopened),
+          autoCompletedOrderIds: arrayRemove(...reopened),
+        });
+      }
+      if (newlyCompleted.length > 0) {
+        await updateDocFirebase(batchRef, {
+          checkedOrderIds: arrayUnion(...newlyCompleted),
+          autoCompletedOrderIds: arrayUnion(...newlyCompleted),
+        });
+      }
+
+      const statusChanged = nextStatus !== batch.status;
+      const fulfillmentStateChanged =
+        autoCompletedByFulfillment !== Boolean(batch.autoCompletedByFulfillment) ||
+        statusBeforeAutoCompletion !== batch.statusBeforeAutoCompletion;
+      if (statusChanged || fulfillmentStateChanged) {
+        await updateDocFirebase(batchRef, {
+          ...(statusChanged ? { status: nextStatus } : {}),
+          autoCompletedByFulfillment,
+          statusBeforeAutoCompletion: statusBeforeAutoCompletion || null,
+        });
+      }
+
+      if (newlyCompleted.length > 0 || reopened.length > 0 || statusChanged || fulfillmentStateChanged) {
+        setProductionBatches((previous) => previous.map((candidate) =>
+          candidate.id === batch.id
+            ? {
+                ...candidate,
+                checkedOrderIds: Array.from(checkedIds),
+                autoCompletedOrderIds: Array.from(autoCompletedIds),
+                status: nextStatus,
+                autoCompletedByFulfillment,
+                statusBeforeAutoCompletion,
+              }
+            : candidate,
+        ));
+      }
+    }
+  };
+
   const addNestTasks = async (tasks: any[]) => {
     if (isDemoMode) return;
     const batch = writeBatch(db);
     const now = Date.now();
+    const groupIdsByName = new Map<string, string>();
     tasks.forEach((t, i) => {
       const id = now + i;
+      const normalizedNestName = String(t.nestName || "").trim().toLocaleLowerCase("pt-BR");
+      const nestGroupId = t.nestGroupId || groupIdsByName.get(normalizedNestName) ||
+        `nest-${now}-${Math.random().toString(36).slice(2, 10)}`;
+      groupIdsByName.set(normalizedNestName, nestGroupId);
       const fullTask: NestTask = {
         cutQuantity: 0,
         status: "PLANEJAMENTO",
         isActive: true,
         ...t,
+        nestGroupId,
         tenantId: activeTenantId,
         id,
         createdAt: t.createdAt || now,
@@ -3495,6 +3609,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
     },
 
     productionBatches: filteredProductionBatches,
+    syncProductionBatchFulfillment,
     setProductionBatchOrderFlag: async (
       batchId: number,
       orderId: number,

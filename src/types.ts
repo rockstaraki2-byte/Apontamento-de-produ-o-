@@ -44,6 +44,8 @@ export type Role =
 export interface NestTask {
   id: number;
   nestName: string;
+  /** Identificador da execução do nesting; diferente do nome, que pode ser reutilizado. */
+  nestGroupId?: string;
   partName: string;
   size: string;
   totalQuantity: number;
@@ -962,6 +964,10 @@ export interface ProductionBatch {
   isGerenciaLote?: boolean;
   assignedOperatorIds?: string[];
   checkedOrderIds?: number[];
+  /** Marcações de conclusão feitas automaticamente por faturamento/embalagem. */
+  autoCompletedOrderIds?: number[];
+  autoCompletedByFulfillment?: boolean;
+  statusBeforeAutoCompletion?: "PENDENTE" | "EM_PRODUCAO";
   liberatedOrderIds?: number[];
 }
 

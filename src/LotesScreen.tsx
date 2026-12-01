@@ -17,7 +17,6 @@ import {
   AlertTriangle,
   X,
   Sparkles,
-  RefreshCw,
   Printer,
   FileText,
   FileDown,
@@ -121,8 +120,7 @@ export function LotesScreen({
   const [modalZPL, setModalZPL] = useState<string | null>(null);
   const [etiquetasSearchTerm, setEtiquetasSearchTerm] = useState("");
 
-  // Pagination for batch list: show 10 batches by default
-  const [visibleCount, setVisibleCount] = useState(10);
+  // Batch list layout is controlled by the selected one or two column view.
   const printableCompanyInfo = resolveCompanyInfo(
     db.activeTenant,
     db.systemSettings?.[0],
@@ -133,10 +131,6 @@ export function LotesScreen({
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportFilterStatus, setExportFilterStatus] = useState<"TODOS" | "PRODUZIDOS" | "EM_PRODUCAO" | "FALTA_PRODUZIR">("TODOS");
   const [exportFormat, setExportFormat] = useState<"EXCEL" | "PDF">("EXCEL");
-
-  React.useEffect(() => {
-    setVisibleCount(10);
-  }, [searchTerm, statusFilter]);
 
   const canChangeStatus = useMemo(() => {
     if (!currentUser) return false;
@@ -534,10 +528,6 @@ export function LotesScreen({
       return timeB - timeA; // Within same group, show newest first
     });
   }, [batches, searchTerm, statusFilter, db.orders, db.items, dateStart, dateEnd, laserProductsOnly, getVisibleBatchOrderIds]);
-
-  const paginatedBatches = useMemo(() => {
-    return (filteredBatches || []).slice(0, visibleCount);
-  }, [filteredBatches, visibleCount]);
 
   // General Statistics
   const stats = useMemo(() => {
@@ -1214,7 +1204,7 @@ export function LotesScreen({
         </div>
 
         {/* Lotes container */}
-        <div className={`grid grid-cols-1 gap-6 ${batchListColumns === 2 ? "xl:grid-cols-2" : ""}`}>
+        <div className={`grid grid-cols-1 gap-6 ${batchListColumns === 2 ? "xl:grid-cols-2" : "xl:grid-cols-1"}`}>
           {filteredBatches.length === 0 ? (
             <div className={`${batchListColumns === 2 ? "xl:col-span-2 " : ""}py-16 text-center bg-white border border-dashed border-slate-200 rounded-xl shadow-xs`}>
               <ClipboardList className="mx-auto text-slate-350 mb-3" size={48} />
@@ -1222,7 +1212,7 @@ export function LotesScreen({
               <p className="text-slate-400 text-xs mt-1 font-medium">Você não possui lotes encaminhados ou nenhum atende aos filtros atuais.</p>
             </div>
           ) : (
-            paginatedBatches.map((b) => {
+            filteredBatches.map((b) => {
               if (!b) return null;
               const batchOrderIds = getVisibleBatchOrderIds(b);
               const total = batchOrderIds.length;
@@ -1593,18 +1583,6 @@ export function LotesScreen({
             })
           )}
 
-          {filteredBatches.length > visibleCount && (
-            <div className="xl:col-span-2 flex justify-center pt-4 pb-8">
-              <button
-                type="button"
-                onClick={() => setVisibleCount((prev) => prev + 10)}
-                className="px-6 py-3 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 font-extrabold rounded-xl text-xs uppercase tracking-wider flex items-center gap-2 shadow-sm transition active:scale-95 duration-100 cursor-pointer"
-              >
-                <RefreshCw size={14} className="animate-spin-slow text-indigo-500" />
-                Carregar Mais Lotes ({filteredBatches.length - visibleCount} restantes)
-              </button>
-            </div>
-          )}
         </div>
       </ScrollContainer>
 
