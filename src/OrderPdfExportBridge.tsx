@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo } from "react";
 import { auth } from "./firebase";
+import { parseOrderImportFile, type OrderImportFileSummary } from "./utils/orderImportFileParser";
 import type { useDatabase } from "./useDatabase";
 type DatabaseState = ReturnType<typeof useDatabase>;
 import type { Order, User } from "./types";
@@ -320,8 +321,9 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
   const [isOpen, setIsOpen] = React.useState(false);
   const [payloadText, setPayloadText] = React.useState("");
   const [result, setResult] = React.useState<any>(null);
-  const [busy, setBusy] = React.useState<"validate" | "import" | null>(null);
+  const [busy, setBusy] = React.useState<"parse" | "validate" | "import" | null>(null);
   const [validatedPayload, setValidatedPayload] = React.useState(false);
+  const [fileSummary, setFileSummary] = React.useState<OrderImportFileSummary | null>(null);
 
   const canUse = typeof window !== "undefined" &&
     window.location.pathname === "/pedidos" &&
@@ -330,6 +332,30 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
     db.activeTenantId === "imperio";
 
   if (!canUse) return null;
+
+  const selectImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    setBusy("parse");
+    setResult(null);
+    setFileSummary(null);
+    setPayloadText("");
+    setValidatedPayload(false);
+    try {
+      const parsed = await parseOrderImportFile(file);
+      setPayloadText(JSON.stringify(parsed.payload));
+      setFileSummary(parsed.summary);
+    } catch (error: any) {
+      setResult({
+        erro: "ARQUIVO_INVALIDO",
+        mensagem: error?.message || "Não foi possível ler o arquivo selecionado.",
+      });
+    } finally {
+      setBusy(null);
+      input.value = "";
+    }
+  };
 
   const sendPayload = async (validateOnly: boolean) => {
     let payload: unknown;
@@ -376,28 +402,52 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
           onClick={() => { setIsOpen(true); setResult(null); setValidatedPayload(false); }}
           className="fixed bottom-4 right-4 z-[90] rounded-full bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-xl hover:bg-indigo-800"
         >
-          Importar via API
+          Importar pedidos
         </button>
       ) : (
         <div className="fixed inset-0 z-[220] flex items-center justify-center bg-slate-950/55 p-4">
-          <section role="dialog" aria-modal="true" aria-label="Importar pedidos via API" className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+          <section role="dialog" aria-modal="true" aria-label="Importar pedidos" className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
             <header className="flex items-center justify-between border-b px-5 py-4">
               <div>
-                <h2 className="text-base font-extrabold text-slate-800">Importar pedidos via API</h2>
-                <p className="mt-1 text-xs text-slate-500">Acesso restrito à Gerência do tenant Império.</p>
+                <h2 className="text-base font-extrabold text-slate-800">Importar pedidos</h2>
+                <p className="mt-1 text-xs text-slate-500">Selecione um CSV ou Excel, confira a validação e confirme o lançamento.</p>
               </div>
               <button type="button" onClick={() => setIsOpen(false)} className="rounded-lg px-3 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100">Fechar</button>
             </header>
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-5">
-              <label htmlFor="api-order-import-json" className="text-xs font-bold text-slate-700">Payload JSON</label>
-              <textarea
-                id="api-order-import-json"
-                aria-label="Payload JSON"
-                value={payloadText}
-                onChange={(event) => { setPayloadText(event.target.value); setResult(null); setValidatedPayload(false); }}
-                placeholder='{"tenantId":"imperio","pedidos":[...]}'
-                className="min-h-56 flex-1 rounded-xl border border-slate-300 p-3 font-mono text-xs text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
-              />
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-4">
+                <label htmlFor="api-order-import-file" className="mb-2 block text-xs font-bold text-slate-700">Arquivo de pedidos</label>
+                <input
+                  id="api-order-import-file"
+                  aria-label="Arquivo CSV ou Excel de pedidos"
+                  type="file"
+                  accept=".csv,.xlsx,.xls,.xlsm,.xlsb,.ods,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+                  onChange={selectImportFile}
+                  disabled={!!busy}
+                  className="block w-full cursor-pointer rounded-lg border border-slate-300 bg-white text-xs text-slate-700 file:mr-3 file:cursor-pointer file:border-0 file:bg-indigo-700 file:px-4 file:py-2.5 file:text-xs file:font-bold file:text-white hover:file:bg-indigo-800 disabled:opacity-50"
+                />
+                <p className="mt-2 text-[11px] leading-4 text-slate-500">CSV ou planilha Excel até 10 MB. O arquivo é lido no navegador; os pedidos só são enviados após a validação.</p>
+                {busy === "parse" && <p role="status" className="mt-2 text-xs font-semibold text-indigo-700">Lendo e organizando o arquivo…</p>}
+              </div>
+              {fileSummary && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
+                  <p className="font-bold">{fileSummary.filename}</p>
+                  <p className="mt-1">{fileSummary.orderCount} pedidos · {fileSummary.itemCount} itens · {fileSummary.itemObservationCount} observações de item detectadas</p>
+                  <p className="mt-2 break-words text-[11px] text-emerald-800">Pedidos: {fileSummary.orderCodes.join(", ")}</p>
+                </div>
+              )}
+              <details className="rounded-xl border border-slate-200 bg-white p-3">
+                <summary className="cursor-pointer text-xs font-bold text-slate-600">Entrada JSON avançada</summary>
+                <label htmlFor="api-order-import-json" className="mb-2 mt-3 block text-[11px] font-bold text-slate-600">Payload JSON</label>
+                <textarea
+                  id="api-order-import-json"
+                  aria-label="Payload JSON"
+                  value={payloadText}
+                  onChange={(event) => { setPayloadText(event.target.value); setFileSummary(null); setResult(null); setValidatedPayload(false); }}
+                  placeholder='{"tenantId":"imperio","pedidos":[...]}'
+                  className="min-h-36 w-full rounded-xl border border-slate-300 p-3 font-mono text-xs text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+                />
+              </details>
               <div className="flex flex-wrap justify-end gap-2">
                 <button type="button" onClick={() => sendPayload(true)} disabled={!!busy || !payloadText.trim()} className="rounded-lg border border-indigo-200 px-4 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50">
                   {busy === "validate" ? "Validando…" : "Validar lote"}
@@ -416,7 +466,6 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
     </>
   );
 }
-
 
 export function OrderPdfExportBridge({ currentUser, db }: { currentUser: User | null; db: DatabaseState }) {
   if (!currentUser) return null;
