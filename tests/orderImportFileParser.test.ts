@@ -70,6 +70,24 @@ test("fills an item whose amount cells wrap onto a following report row", () => 
   assert.equal(parsed[1].itens?.[0].precoUnitario, 17);
 });
 
+test("keeps a blank report discount empty when the net total is populated", () => {
+  const rows = [
+    reportRow({ 8: "Pedido de Venda 9201" }),
+    reportRow({ 0: "Item", 7: "Descrição do Item", 28: "Família", 32: "Und", 38: "Quant.", 41: "Vlr.Unit.", 46: "Total Bruto", 52: "Desconto", 56: "Total Liq." }),
+    reportRow({ 0: "1200.3", 7: "BASE TUBULAR", 32: "UN", 38: "2", 41: "50,00", 46: "100,00", 56: "100,00" }),
+    reportRow({ 8: "Pedido de Venda 9202" }),
+    reportRow({ 0: "Item", 7: "Descrição do Item", 28: "Família", 32: "Und", 38: "Quant.", 41: "Vlr.Unit.", 46: "Total Bruto", 52: "Desconto", 56: "Total Liq." }),
+    reportRow({ 0: "1201.3", 7: "BASE SUPERIOR" }),
+    reportRow({ 25: "UN", 31: "2", 34: "50,00", 39: "100,00", 49: "", 53: "100,00" }),
+  ];
+  const orders = parseOrderImportRows(rows).pedidos || [];
+  assert.equal(orders.length, 2);
+  assert.equal(orders[0].itens?.[0].descontoPercentual, 0);
+  assert.equal(orders[1].itens?.[0].quantidade, 2);
+  assert.equal(orders[1].itens?.[0].precoUnitario, 50);
+  assert.equal(orders[1].itens?.[0].descontoPercentual, 0);
+});
+
 test("parses a semicolon CSV table with quoted descriptions and Brazilian decimals", () => {
   const csv = [
     "sep=;",
@@ -112,11 +130,12 @@ test("reads a real XLSX workbook through the same table mapper", async () => {
   const XLSX = await import("xlsx");
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([
-    ["Pedido", "Código do Cliente", "Nome do Cliente", "Forma de Pagamento", "Prazos", "Data de Entrega", "Código do Item", "Descrição", "Família", "Quantidade", "Preço Unitário", "Observação"],
-    ["9102", "370", "Loja Exemplo", "PIX", "0", new Date(Date.UTC(2026, 11, 6)), "12.3", "Base metálica", "INDEFINIDA", 1000, 12.5, "Sem rebarba"],
+    ["Pedido", "Código do Cliente", "Nome do Cliente", "Forma de Pagamento", "Prazos", "Data de Entrega", "Código do Item", "Descrição", "Família", "Quantidade", "Preço Unitário", "Observação", "Desconto %"],
+    ["9102", "370", "Loja Exemplo", "PIX", "0", new Date(Date.UTC(2026, 11, 6)), "12.3", "Base metálica", "INDEFINIDA", 1000, 12.5, "Sem rebarba", 0.15],
   ]);
   sheet["F2"].z = "m/d/yy";
   sheet["J2"].z = "#,##0";
+  sheet["M2"].z = "0%";
   XLSX.utils.book_append_sheet(workbook, sheet, "Pedidos");
   const written = XLSX.write(workbook, { bookType: "xlsx", type: "array" }) as ArrayBuffer | Uint8Array;
   const buffer = written instanceof ArrayBuffer
@@ -128,5 +147,6 @@ test("reads a real XLSX workbook through the same table mapper", async () => {
   assert.equal(payload.pedidos?.[0].formaPagamento, "PIX");
   assert.equal(payload.pedidos?.[0].dataLimite, "2026-12-06");
   assert.equal(payload.pedidos?.[0].itens?.[0].quantidade, 1000);
+  assert.equal(payload.pedidos?.[0].itens?.[0].descontoPercentual, 15);
   assert.equal(payload.pedidos?.[0].itens?.[0].observacoes, "Sem rebarba");
 });
