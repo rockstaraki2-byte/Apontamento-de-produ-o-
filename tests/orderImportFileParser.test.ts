@@ -78,6 +78,18 @@ test("parses a semicolon CSV table with quoted descriptions and Brazilian decima
   assert.equal(order?.itens?.[0].observacoes, "C/ CHAPA MAIOR");
 });
 
+test("finds a table header below a title and carries merged order codes across item rows", () => {
+  const payload = parseOrderImportRows([
+    ["Pedidos do dia"],
+    ["Pedido", "Código do Cliente", "Nome do Cliente", "Código do Item", "Descrição", "Família", "Quantidade", "Preço Unitário"],
+    ["9103", "47", "Loja Exemplo", "1200.3", "Base tubular", "GERENCIAL", "2", "50,00"],
+    ["", "", "", "1201.3", "Base superior", "GERENCIAL", "1", "35,00"],
+  ]);
+  assert.equal(payload.pedidos?.length, 1);
+  assert.equal(payload.pedidos?.[0].codigoPedido, "9103");
+  assert.equal(payload.pedidos?.[0].itens?.length, 2);
+});
+
 test("reads a real XLSX workbook through the same table mapper", async () => {
   const XLSX = await import("xlsx");
   const workbook = XLSX.utils.book_new();
