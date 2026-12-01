@@ -8,6 +8,7 @@ import { normalizeString } from "./searchUtils";
 import { ProductivityCard } from "./components/ProductivityCard";
 import { MachineStopWidget } from "./components/OperatorActions";
 import { auth } from "./firebase";
+import { getNestTaskGroupKeyMap, groupNestTasks } from "./utils/nestGrouping";
 
 export function SVGQRCode({ data }: { data: string }) {
   return (
@@ -85,6 +86,11 @@ export function CorteLaserScreen({
   const [selectedPackId, setSelectedPackId] = useState<number | null>(null);
   const [packQuantity, setPackQuantity] = useState<number | "">("");
   const [searchTerm, setSearchTerm] = useState("");
+  const nestTasks = db.nestTasks || [];
+  const nestGroupKeyByTaskId = getNestTaskGroupKeyMap(nestTasks);
+  const nestGroupsByKey = new Map(
+    groupNestTasks(nestTasks, nestGroupKeyByTaskId).map((group) => [group.key, group]),
+  );
 
   // Corte a Laser - Chapas Cortadas e Sobras
   const [platesCutQuantity, setPlatesCutQuantity] = useState<number | "">(1);
@@ -455,7 +461,7 @@ export function CorteLaserScreen({
     setPackQuantity("");
   };
 
-  const handleFinishNestBlock = (nestName: string, packs: any[]) => {
+  const handleFinishNestBlock = (groupKey: string, nestName: string, packs: any[]) => {
     if (
       !confirm(
         `Deseja finalizar todas as peças do nesting "${nestName}" de uma vez? As peças receberão o apontamento completo do que foi planejado, e o seu tempo final será encerrado para todas.`,
@@ -473,10 +479,9 @@ export function CorteLaserScreen({
     const endTime = Date.now();
 
     // Find ALL tasks for this nest that are not CORTADO
-    const allNestTasks =
-      db.nestTasks?.filter(
-        (t) => t.nestName === nestName && t.status !== "CORTADO",
-      ) || [];
+    const allNestTasks = (nestGroupsByKey.get(groupKey)?.tasks || []).filter(
+      (task) => task.status !== "CORTADO",
+    );
 
     allNestTasks.forEach((task) => {
       // If there is an active pack for this task, we can use its operator and startTime. Otherwise fallback to current user.
@@ -682,21 +687,9 @@ export function CorteLaserScreen({
             </p>
           ) : (
             <div className="flex flex-col gap-4">
-              {(
-                Object.entries(
-                  filteredTasks.reduce(
-                    (acc, t) => {
-                      const n = t.nestName || "Peças Avulsas";
-                      if (!acc[n]) acc[n] = [];
-                      acc[n].push(t);
-                      return acc;
-                    },
-                    {} as Record<string, typeof filteredTasks>,
-                  ),
-                ) as [string, typeof filteredTasks][]
-              ).map(([nestName, tasks]) => (
+              {groupNestTasks(filteredTasks, nestGroupKeyByTaskId).map(({ key: groupKey, name: nestName, tasks }) => (
                 <div
-                  key={nestName}
+                  key={groupKey}
                   className="bg-white border text-left border-gray-200 rounded-lg shadow-sm overflow-hidden"
                 >
                   <div className="p-4 bg-indigo-50 flex justify-between items-center border-b border-indigo-100">
@@ -1448,13 +1441,17 @@ export function CorteLaserScreen({
                     const task = p.taskId
                       ? db.nestTasks?.find((t) => t.id === p.taskId)
                       : null;
+                    const groupKey = task
+                      ? nestGroupKeyByTaskId.get(task.id)
+                      : undefined;
                     const nestName = task?.nestName
-                      ? `NEST_${task.nestName}`
+                      ? `NEST_${groupKey || task.id}`
                       : `AVULSO_${p.id}`;
                     if (!acc[nestName])
                       acc[nestName] = {
                         isNest: !!task?.nestName,
                         rawNestName: task?.nestName,
+                        groupKey,
                         packs: [],
                       };
                     acc[nestName].packs.push(p);
@@ -1462,12 +1459,12 @@ export function CorteLaserScreen({
                   },
                   {} as Record<
                     string,
-                    { isNest: boolean; rawNestName?: string; packs: any[] }
+                    { isNest: boolean; rawNestName?: string; groupKey?: string; packs: any[] }
                   >,
                 ),
               ) as [
                 string,
-                { isNest: boolean; rawNestName?: string; packs: any[] },
+                { isNest: boolean; rawNestName?: string; groupKey?: string; packs: any[] },
               ][]
             ).map(([key, group]) => {
               if (group.isNest) {
@@ -1502,7 +1499,7 @@ export function CorteLaserScreen({
                               newName.trim() !== group.rawNestName
                             ) {
                               const updated = (db.nestTasks || [])
-                                .filter((t) => t.nestName === group.rawNestName)
+                                .filter((t) => nestGroupKeyByTaskId.get(t.id) === group.groupKey)
                                 .map((t) => ({
                                   ...t,
                                   nestName: newName.trim(),
@@ -1520,6 +1517,7 @@ export function CorteLaserScreen({
                         <button
                           onClick={() =>
                             handleFinishNestBlock(
+                              group.groupKey!,
                               group.rawNestName!,
                               group.packs,
                             )

@@ -15676,7 +15676,11 @@ export default function App() {
         await db.updateNestTasks(updatedNestTasks);
       }
 
-      return originalUpdateOrders.current(list);
+      const updateResult = await originalUpdateOrders.current(list);
+      void db.syncProductionBatchFulfillment(list).catch((error) => {
+        console.error("Não foi possível atualizar a conclusão automática dos lotes:", error);
+      });
+      return updateResult;
     },
     [
       db.orders,
@@ -15685,6 +15689,7 @@ export default function App() {
       db.addStockMovement,
       db.nestTasks,
       db.updateNestTasks,
+      db.syncProductionBatchFulfillment,
     ],
   );
 
