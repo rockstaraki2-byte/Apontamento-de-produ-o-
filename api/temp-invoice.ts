@@ -84,8 +84,10 @@ function lineTimestamp(dateText: string): number {
 
 function normalizeManifest(raw: any) {
   const manifest = raw && typeof raw === "object" ? raw : {};
-  const documentName = cleanCode(manifest.documentName) || "Faturados 27 nov.pdf";
-  const documentDate = cleanCode(manifest.documentDate) || "2026-11-27";
+  const documentName = cleanCode(manifest.documentName);
+  const documentDate = cleanCode(manifest.documentDate);
+  if (!documentName) throw new ApiError("DOCUMENT_NAME_REQUIRED");
+  if (!documentDate) throw new ApiError("DOCUMENT_DATE_REQUIRED");
   const inputLines = Array.isArray(manifest.lines) ? manifest.lines : [];
   if (inputLines.length > MAX_LINES) throw new ApiError("TOO_MANY_LINES", 413);
 
@@ -486,15 +488,49 @@ function selectOrderCandidate(
   return { order: null, reason: "" };
 }
 
+function preflightOrderItemIds(line: any, orders: any[]): Set<string> {
+  const sameOrder = orders.filter((order) => cleanCode(order.orderCode) === line.orderCode);
+  const sameCustomer = sameOrder.filter((order) => cleanCode(order.customerId) === line.customerCode);
+  if (!sameCustomer.length) return new Set();
+
+  const exactCode = sameCustomer.filter((order) => cleanCode(order.productCode) === line.productCode);
+  let candidates = exactCode.length
+    ? exactCode
+    : sameCustomer.filter((order) => {
+        const code = cleanCode(order.productCode);
+        return code === line.productBaseCode || code.replace(/\..*$/, "") === line.productBaseCode;
+      });
+
+  const narrow = (expected: string, read: (order: any) => unknown, normalize = normalizeName) => {
+    if (!expected || candidates.length <= 1) return;
+    const matches = candidates.filter((order) => normalize(read(order)) === normalize(expected));
+    if (matches.length) candidates = matches;
+  };
+
+  narrow(line.color, (order) => order.color);
+  narrow(line.size, (order) => order.size);
+  narrow(line.variation, (order) => order.variation);
+  narrow(line.productDescription, (order) => order.productDescription, normalizeProductName);
+  if (candidates.length > 1) {
+    const priceMatches = candidates.filter(
+      (order) => Math.abs(Number(order.unitPrice || 0) - line.unitPrice) <= 0.0002,
+    );
+    if (priceMatches.length) candidates = priceMatches;
+  }
+
+  return new Set(candidates.map((order) => cleanCode(order.itemId)).filter(Boolean));
+}
+
 async function apply(db: any, manifest: any, claims: any) {
   const { lines, documentName } = manifest;
   const preflight = await inspect(db, manifest);
   const duplicateDocumentLineKeys = new Set<string>();
   const linesToBill = new Map<string, any>();
   for (const line of lines) {
+    const matchedItemIds = preflightOrderItemIds(line, preflight.orders || []);
     const matching = (preflight.documentHistory || []).filter((log: any) =>
       log.orderCode === line.orderCode &&
-      log.productCode === line.productCode &&
+      (log.productCode === line.productCode || matchedItemIds.has(cleanCode(log.itemId))) &&
       log.invoiceNumber === line.invoiceNumber &&
       log.deliveryNumber === line.deliveryNumber &&
       (!log.invoiceDescription || normalizeProductName(log.invoiceDescription) === normalizeProductName(line.productDescription)) &&
@@ -1085,7 +1121,7 @@ async function repair69650(db: any, manifest: any) {
   });
 }
 
-export default async function handler(req: any, res: any) {
+async function runInvoiceHandler(req: any, res: any, mode: "official" | "temporary") {
   if (req.method !== "POST") return sendMethodNotAllowed(res, ["POST"]);
 
   try {
@@ -1098,13 +1134,15 @@ export default async function handler(req: any, res: any) {
 
     const { db } = getFirebaseAdmin();
     const body = req.body && typeof req.body === "object" ? req.body : {};
-    const manifest = normalizeManifest(body.manifest || body);
     const action = String(body.action || "inspect").trim().toLowerCase();
+    const allowedActions = mode === "official" ? ["inspect", "apply"] : ["repair69650"];
+    if (!allowedActions.includes(action)) return res.status(400).json({ error: "INVALID_ACTION" });
+    const manifest = normalizeManifest(body.manifest || body);
 
     if (action === "inspect") {
       return res.status(200).json(await inspect(db, manifest));
     }
-    if (action === "repair69650") {
+    if (action === "repair69650" && mode === "temporary") {
       return res.status(200).json(await repair69650(db, manifest));
     }
     if (action === "apply") {
@@ -1119,8 +1157,16 @@ export default async function handler(req: any, res: any) {
       return res.status(503).json({ error: "FIREBASE_ADMIN_UNAVAILABLE" });
     }
     const status = Number(error?.status) || (error instanceof ApiError ? error.status : 500);
-    const code = error instanceof ApiError ? error.code : "TEMPORARY_INVOICE_FAILED";
-    console.error("[Temporary Invoice API]", code);
+    const code = error instanceof ApiError ? error.code : "INVOICE_RECONCILIATION_FAILED";
+    console.error("[Invoice Reconciliation API]", code);
     return res.status(status).json({ error: code });
   }
+}
+
+export default async function handler(req: any, res: any) {
+  return runInvoiceHandler(req, res, "temporary");
+}
+
+export async function permanentHandler(req: any, res: any) {
+  return runInvoiceHandler(req, res, "official");
 }

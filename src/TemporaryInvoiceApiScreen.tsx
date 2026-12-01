@@ -20,7 +20,8 @@ export default function TemporaryInvoiceApiScreen({ currentUser }: { currentUser
       const manifest = JSON.parse(manifestText);
       const token = await auth.currentUser?.getIdToken();
       if (!token) throw new Error("Sessão autenticada indisponível.");
-      const response = await fetch("/api/temp-invoice", {
+      const endpoint = action === "repair69650" ? "/api/temp-invoice" : "/api/invoice-reconciliation";
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: {
           Authorization: "Bearer " + token,
@@ -48,9 +49,9 @@ export default function TemporaryInvoiceApiScreen({ currentUser }: { currentUser
     <main className="min-h-screen bg-slate-50 p-4 md:p-8 text-slate-900">
       <section className="mx-auto max-w-5xl space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div>
-          <h1 className="text-xl font-bold">Conciliação temporária de faturamento</h1>
+          <h1 className="text-xl font-bold">Conciliação oficial de faturamento</h1>
           <p className="mt-1 text-sm text-slate-600">
-            API autenticada; tenant imperio. O conteúdo enviado não fica no código da aplicação.
+            API autenticada; tenant imperio. O manifesto é processado no servidor e não fica embutido no código.
           </p>
         </div>
         <label className="block text-sm font-medium">
@@ -89,7 +90,7 @@ export default function TemporaryInvoiceApiScreen({ currentUser }: { currentUser
             disabled={busy || !manifestText}
             onClick={() => send("repair69650")}
           >
-            Corrigir 69650: preservar 1.000 e faturar 12
+            Executar correção pontual do registro
           </button>
         </div>
         {busy && <p className="text-sm text-slate-600">Processando pela API autenticada…</p>}
