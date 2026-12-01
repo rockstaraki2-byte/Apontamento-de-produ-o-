@@ -22,6 +22,7 @@ export type BillingImportLine = {
   assistanceReason: string;
   requiresAmountReview: boolean;
   zeroValueConfirmed: boolean;
+  amountInferredFromInvoiceTotal: boolean;
 };
 
 export type ParsedBillingImportFile = {
@@ -457,6 +458,7 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
       assistanceReason,
       requiresAmountReview,
       zeroValueConfirmed: false,
+      amountInferredFromInvoiceTotal: false,
     });
   });
 
@@ -474,6 +476,7 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
       ? round((line.discountAmount / line.grossAmount) * 100, 4)
       : 0;
     line.requiresAmountReview = false;
+    line.amountInferredFromInvoiceTotal = true;
   }
 
   if (lines.length === 0) {
