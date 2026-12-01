@@ -107,6 +107,7 @@ test("usa o total das duplicatas para preencher o valor quando a assistência te
   assert.equal(assistance.grossAmount, 1540);
   assert.equal(assistance.netAmount, 1540);
   assert.equal(assistance.requiresAmountReview, false);
+  assert.equal(assistance.amountInferredFromInvoiceTotal, true);
 });
 
 test("recusa itens sem documento de origem", () => {
