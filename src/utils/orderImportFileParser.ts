@@ -34,6 +34,13 @@ type ParsedReportItem = OrderItemImportInput & {
   _discountAmount?: number;
 };
 
+type WorkbookCell = { z?: string };
+type WorkbookSheet = { "!ref"?: string; [address: string]: WorkbookCell | string | undefined };
+type WorkbookUtils = {
+  decode_range: (ref: string) => { s: { r: number; c: number } };
+  encode_cell: (address: { r: number; c: number }) => string;
+};
+
 const REPORT_COLUMNS: ReportColumns = {
   code: -1,
   description: -1,
@@ -245,13 +252,6 @@ function isUnit(value: unknown): boolean {
   return /^(UN|UND|UNID|PC|PCA|PÇ|CX|KG|G|M|MT|CM|MM|L|LT|PAR|PR|KIT|RL|JG)$/i.test(cleanCell(value));
 }
 
-function numbersAfterUnit(cells: unknown[]): { unitIndex: number; values: number[] } | null {
-  const unitIndex = cells.findIndex(isUnit);
-  if (unitIndex < 0) return null;
-  const values = cells.slice(unitIndex + 1).map(parseLocaleNumber).filter((value): value is number => value !== undefined);
-  return values.length ? { unitIndex, values } : null;
-}
-
 function reportItemFromRow(cells: unknown[], columns: ReportColumns): ParsedReportItem | null {
   const code = columns.code >= 0 ? cleanCell(cells[columns.code]) : "";
   const description = columns.description >= 0 ? cleanCell(cells[columns.description]) : "";
@@ -269,26 +269,18 @@ function reportItemFromRow(cells: unknown[], columns: ReportColumns): ParsedRepo
 }
 
 function fillReportItemValues(item: ParsedReportItem, cells: unknown[], columns: ReportColumns): void {
-  const readAt = (column: number) => column < 0 ? undefined : parseLocaleNumber(cells[column]);
-  const foundUnit = numbersAfterUnit(cells);
-  const fallback = foundUnit?.values || [];
-  const shifted = foundUnit !== null && columns.unit >= 0 && foundUnit.unitIndex !== columns.unit;
-  const choose = (column: number, fallbackIndex: number) => shifted
-    ? fallback[fallbackIndex]
-    : readAt(column) ?? fallback[fallbackIndex];
-  const quantity = choose(columns.quantity, 0);
-  const unitPrice = choose(columns.unitPrice, 1);
-  const gross = choose(columns.gross, 2);
-  const discount = choose(columns.discount, 3);
+  const foundUnitIndex = cells.findIndex(isUnit);
+  const columnShift = foundUnitIndex >= 0 && columns.unit >= 0 ? foundUnitIndex - columns.unit : 0;
+  const readAt = (column: number) => column < 0 ? undefined : parseLocaleNumber(cells[column + columnShift]);
+  const quantity = readAt(columns.quantity);
+  const unitPrice = readAt(columns.unitPrice);
+  const gross = readAt(columns.gross);
+  const discount = readAt(columns.discount);
 
   if (quantity !== undefined) item.quantidade = quantity;
-  else if (item.quantidade === undefined && fallback.length > 0) item.quantidade = fallback[0];
   if (unitPrice !== undefined) item.precoUnitario = unitPrice;
-  else if (item.precoUnitario === undefined && fallback.length > 1) item.precoUnitario = fallback[1];
   if (gross !== undefined) item._gross = gross;
-  else if (item._gross === undefined && fallback.length > 2) item._gross = fallback[2];
   if (discount !== undefined) item._discountAmount = discount;
-  else if (item._discountAmount === undefined && fallback.length > 3) item._discountAmount = fallback[3];
 
   if (!item.familia) {
     const recognizedFamily = cells.find((cell) => ["GERENCIAL", "INDEFINIDA"].includes(normalizeHeader(cell)));
@@ -517,14 +509,34 @@ export function parseOrderImportCsvText(text: string): OrderImportPayload {
   return parseOrderImportRows(parseDelimitedRows(text));
 }
 
+function applyWorkbookPercentageFormats(rows: unknown[][], sheet: WorkbookSheet, utils: WorkbookUtils): unknown[][] {
+  const headerIndex = findTableHeaderIndex(rows);
+  if (headerIndex < 0) return rows;
+  const discountColumn = readTableColumnIndexes(rows[headerIndex]).discount;
+  if (discountColumn < 0 || !sheet["!ref"]) return rows;
+  const range = utils.decode_range(sheet["!ref"]);
+  return rows.map((row, rowIndex) => {
+    const value = row[discountColumn];
+    if (rowIndex <= headerIndex || typeof value !== "number" || !Number.isFinite(value)) return row;
+    const address = utils.encode_cell({ r: range.s.r + rowIndex, c: range.s.c + discountColumn });
+    const cell = sheet[address];
+    const format = String(typeof cell === "object" && cell ? cell.z || "" : "").replace(/"[^"]*"/g, "").replace(/\\%/g, "");
+    if (!format.includes("%")) return row;
+    const adjusted = row.slice();
+    adjusted[discountColumn] = value * 100;
+    return adjusted;
+  });
+}
+
 export async function parseOrderImportWorkbook(buffer: ArrayBuffer): Promise<OrderImportPayload> {
   const XLSX = await import("xlsx");
-  const workbook = XLSX.read(buffer, { cellDates: true });
+  const workbook = XLSX.read(buffer, { cellDates: true, cellNF: true });
   let firstNonEmptySheetRows: unknown[][] | null = null;
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: "", blankrows: false });
+    const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: "", blankrows: true });
+    const rows = applyWorkbookPercentageFormats(rawRows, sheet, XLSX.utils);
     if (!rows.length) continue;
     const normalized = normalizeRows(rows);
     if (!normalized.length) continue;
