@@ -127,7 +127,7 @@ function resultLabel(action: unknown): string {
   return value || "Sem resultado";
 }
 
-export function FaturamentoCsvImport({ db, currentUser }: { db: DatabaseState; currentUser: User }) {
+export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db: DatabaseState; currentUser: User; buttonClassName?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [parsed, setParsed] = useState<ParsedBillingImportFile | null>(null);
   const [lines, setLines] = useState<BillingImportLine[]>([]);
@@ -303,7 +303,7 @@ export function FaturamentoCsvImport({ db, currentUser }: { db: DatabaseState; c
       <button
         type="button"
         onClick={() => setIsOpen(true)}
-        className="bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs py-2.5 px-4 rounded-xl flex items-center gap-2 transition"
+        className={buttonClassName || "bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs py-2.5 px-4 rounded-xl flex items-center gap-2 transition"}
       >
         <Upload size={15} />
         Importar faturamento CSV
