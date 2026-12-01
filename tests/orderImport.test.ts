@@ -154,6 +154,18 @@ test("7. produto é localizado pelo código base removendo sufixo", () => {
   assert.equal(result.identity.cor, "CINZA");
 });
 
+test("7b. produto tem prioridade sobre peça com o mesmo código", () => {
+  const result = matchProduct(
+    { codigoOriginal: "3145.3", codigoProduto: "3145" },
+    [
+      { id: 3145, code: "3145", name: "BASE DE APOIO COSTELA", type: "PRODUTO" },
+      { id: "peca-3145", code: "3145", name: "BASE DE APOIO COSTELA", type: "PECA" },
+    ],
+  );
+  assert.equal(result.product?.id, 3145);
+  assert.equal(result.identity.cor, "PRETO FOSCO");
+});
+
 test("8. produto é localizado pela descrição exata normalizada", () => {
   const result = matchProduct({ descricao: "pé zincado" }, catalog.items);
   assert.equal(result.product?.id, 3024);

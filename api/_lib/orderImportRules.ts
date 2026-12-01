@@ -79,6 +79,7 @@ export interface CatalogItem {
   id: string | number;
   code?: string;
   name?: string;
+  type?: string;
   tenantId?: string;
   recoveredAt?: unknown;
 }
@@ -512,7 +513,7 @@ export function matchProduct(input: OrderItemImportInput, items: CatalogItem[]):
   let matches: CatalogItem[] = [];
   const exactCode = String(input.codigoOriginal ?? "").trim();
   if (exactCode) {
-    matches = items.filter((item) => String(item.code || "").trim() === exactCode);
+    matches = preferOrderableCatalogType(items.filter((item) => String(item.code || "").trim() === exactCode));
     const preferredExactMatch = preferUniqueUnrecoveredProduct(matches);
     if (preferredExactMatch) return { product: normalizeProduct(preferredExactMatch), identity, errors };
     if (matches.length > 1) {
@@ -529,14 +530,14 @@ export function matchProduct(input: OrderItemImportInput, items: CatalogItem[]):
   }
   if (identity.codigoProduto) {
     const baseNorm = normalizeText(identity.codigoProduto);
-    matches = items.filter((item) => normalizeText(String(item.code || "").replace(/\..*$/, "")) === baseNorm);
+    matches = preferOrderableCatalogType(items.filter((item) => normalizeText(String(item.code || "").replace(/\..*$/, "")) === baseNorm));
     const preferredBaseMatch = preferUniqueUnrecoveredProduct(matches);
     if (preferredBaseMatch) return { product: normalizeProduct(preferredBaseMatch), identity, errors };
     if (matches.length > 1) return { product: null, identity, errors: [{ code: "PRODUTO_NAO_ENCONTRADO", message: `Código base ${identity.codigoProduto} é ambíguo no cadastro.`, details: { motivo: "AMBIGUO", quantidadeResultados: matches.length } }] };
   }
   const descriptionNorm = normalizeText(input.descricao);
   if (descriptionNorm) {
-    matches = items.filter((item) => normalizeText(item.name) === descriptionNorm);
+    matches = preferOrderableCatalogType(items.filter((item) => normalizeText(item.name) === descriptionNorm));
     if (matches.length === 1) return { product: normalizeProduct(matches[0]), identity, errors };
     if (matches.length > 1) return { product: null, identity, errors: [{ code: "PRODUTO_NAO_ENCONTRADO", message: `Descrição ${String(input.descricao)} é ambígua no cadastro.`, details: { motivo: "AMBIGUO", quantidadeResultados: matches.length } }] };
   }
@@ -553,6 +554,14 @@ function preferUniqueUnrecoveredProduct(matches: CatalogItem[]): CatalogItem | n
   if (matches.length < 2) return null;
   const unrecovered = matches.filter((item) => !item.recoveredAt);
   return unrecovered.length === 1 ? unrecovered[0] : null;
+}
+
+function preferOrderableCatalogType(matches: CatalogItem[]): CatalogItem[] {
+  const products = matches.filter((item) => {
+    const type = normalizeText(item.type || "");
+    return type !== "PECA" && type !== "EPI";
+  });
+  return products.length > 0 ? products : matches;
 }
 
 export function matchRepresentative(externalName: unknown, users: CatalogUser[]): { representative: ResolvedRepresentative | null; errors: ImportIssue[] } {
