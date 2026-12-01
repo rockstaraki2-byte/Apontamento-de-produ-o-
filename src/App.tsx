@@ -80,6 +80,7 @@ import {
   Minimize,
 } from "lucide-react";
 import { useDatabase } from "./useDatabase";
+import { FaturamentoCsvImport } from "./BillingCsvImport";
 import {
   exceedsPlanningReservation,
   getAvailableQuantityAfterPlanningReservations,
@@ -7564,6 +7565,19 @@ function PedidosScreen({
                     </div>
                   )}
                 </div>
+
+                {!editingId &&
+                  currentUser.role === "GERENCIA" &&
+                  currentUser.tenantId === "imperio" &&
+                  db.activeTenantId === "imperio" && (
+                    <div className="flex justify-end mt-2">
+                      <FaturamentoCsvImport
+                        db={db}
+                        currentUser={currentUser}
+                        buttonClassName="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-3 rounded-lg shadow-xs transition text-xs flex items-center gap-2"
+                      />
+                    </div>
+                  )}
 
               {isBillingModalOpen && (
                 <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
