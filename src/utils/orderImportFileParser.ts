@@ -270,12 +270,16 @@ function reportItemFromRow(cells: unknown[], columns: ReportColumns): ParsedRepo
 
 function fillReportItemValues(item: ParsedReportItem, cells: unknown[], columns: ReportColumns): void {
   const readAt = (column: number) => column < 0 ? undefined : parseLocaleNumber(cells[column]);
-  const quantity = readAt(columns.quantity);
-  const unitPrice = readAt(columns.unitPrice);
-  const gross = readAt(columns.gross);
-  const discount = readAt(columns.discount);
   const foundUnit = numbersAfterUnit(cells);
   const fallback = foundUnit?.values || [];
+  const shifted = foundUnit !== null && columns.unit >= 0 && foundUnit.unitIndex !== columns.unit;
+  const choose = (column: number, fallbackIndex: number) => shifted
+    ? fallback[fallbackIndex]
+    : readAt(column) ?? fallback[fallbackIndex];
+  const quantity = choose(columns.quantity, 0);
+  const unitPrice = choose(columns.unitPrice, 1);
+  const gross = choose(columns.gross, 2);
+  const discount = choose(columns.discount, 3);
 
   if (quantity !== undefined) item.quantidade = quantity;
   else if (item.quantidade === undefined && fallback.length > 0) item.quantidade = fallback[0];
@@ -296,8 +300,10 @@ function fillReportItemValues(item: ParsedReportItem, cells: unknown[], columns:
 }
 
 function markerOrderCode(cells: unknown[]): string | null {
-  const text = cells.map(cleanCell).join(" ").replace(/\s+/g, " ");
-  return text.match(/Pedido\s+de\s+Venda\s*:?\s*(\d{1,})/i)?.[1] || null;
+  const values = cells.map(cleanCell).filter(Boolean);
+  if (values.length === 1) return values[0].match(/^Pedido\s+de\s+Venda\s*:?\s*(\d{1,})$/i)?.[1] || null;
+  if (values.length === 2 && /^Pedido\s+de\s+Venda\s*:?$/i.test(values[0]) && /^\d+$/.test(values[1])) return values[1];
+  return null;
 }
 
 function setReportMetadata(order: OrderImportInput, cells: unknown[]): void {
@@ -494,8 +500,13 @@ export function parseOrderImportRows(rows: unknown[][]): ParsedOrderImportFile["
   if (!normalized.length) throw new Error("O arquivo está vazio.");
   if (normalized.length > MAX_ROWS) throw new Error(`O arquivo ultrapassa o limite de ${MAX_ROWS.toLocaleString("pt-BR")} linhas.`);
 
+  const tableHeaderIndex = findTableHeaderIndex(normalized);
   const hasReportMarkers = normalized.some((row) => markerOrderCode(row));
-  const pedidos = hasReportMarkers ? parseReportRows(normalized) : parseTableRows(normalized);
+  const pedidos = tableHeaderIndex >= 0
+    ? parseTableRows(normalized)
+    : hasReportMarkers
+      ? parseReportRows(normalized)
+      : parseTableRows(normalized);
   if (pedidos.length > MAX_ORDERS) {
     throw new Error(`O arquivo contém ${pedidos.length} pedidos. O limite atual é 100 por lançamento; divida o arquivo em lotes menores.`);
   }
