@@ -120,6 +120,7 @@ function buildManifest(
         documentType: line.documentType,
         assistanceReason: String(line.assistanceReason || "").trim(),
         zeroValueConfirmed: Boolean(line.zeroValueConfirmed),
+        amountInferredFromInvoiceTotal: Boolean(line.amountInferredFromInvoiceTotal),
         orderCode: String(line.orderCode).trim(),
         customerCode: String(line.customerCode).trim(),
         customerName: String(line.customerName).trim(),
@@ -550,6 +551,11 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                                   {line.documentType === "ASSISTENCIA" && (
                                     <div className="mt-1 rounded-md bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-900">
                                       Assistência{line.assistanceReason ? " · Motivo: " + line.assistanceReason : ""}
+                                    </div>
+                                  )}
+                                  {line.amountInferredFromInvoiceTotal && (
+                                    <div className="mt-1 text-[11px] text-sky-800">
+                                      Valor obtido do total das duplicatas, pois esta fatura tem um único item.
                                     </div>
                                   )}
                                   {line.requiresAmountReview && (
