@@ -142,7 +142,7 @@ function decodeCsv(buffer: ArrayBuffer): string {
 
 function dateToIso(value: unknown): string | undefined {
   if (value instanceof Date && Number.isFinite(value.getTime())) {
-    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+    return `${value.getUTCFullYear()}-${String(value.getUTCMonth() + 1).padStart(2, "0")}-${String(value.getUTCDate()).padStart(2, "0")}`;
   }
   const text = cleanCell(value);
   if (!text) return undefined;
@@ -177,19 +177,19 @@ function parseLocaleNumber(value: unknown): number | undefined {
   return Number.isFinite(parsed) ? (negative ? -parsed : parsed) : undefined;
 }
 
-function firstValueAfter(cells: string[], index: number): string {
+function firstValueAfter(cells: unknown[], index: number): unknown {
   for (let cursor = index + 1; cursor < cells.length; cursor += 1) {
-    if (cells[cursor]) return cells[cursor];
+    if (cleanCell(cells[cursor])) return cells[cursor];
   }
   return "";
 }
 
-function findLabelValue(cells: string[], pattern: RegExp): string {
+function findLabelValue(cells: unknown[], pattern: RegExp): unknown {
   const index = cells.findIndex((cell) => pattern.test(normalizeHeader(cell)));
   return index < 0 ? "" : firstValueAfter(cells, index);
 }
 
-function findExactLabelValue(cells: string[], label: string): string {
+function findExactLabelValue(cells: unknown[], label: string): unknown {
   const index = cells.findIndex((cell) => normalizeHeader(cell) === label);
   return index < 0 ? "" : firstValueAfter(cells, index);
 }
@@ -211,12 +211,12 @@ function parseCustomer(value: string): OrderImportInput["cliente"] {
   return cleaned ? { codigo: cleaned } : undefined;
 }
 
-function findColumn(cells: string[], aliases: string[]): number {
+function findColumn(cells: unknown[], aliases: string[]): number {
   const normalizedAliases = new Set(aliases.map(normalizeHeader));
   return cells.findIndex((cell) => normalizedAliases.has(normalizeHeader(cell)));
 }
 
-function readReportColumns(header: string[]): ReportColumns {
+function readReportColumns(header: unknown[]): ReportColumns {
   const code = findColumn(header, ["Item", "Código", "Codigo", "Código do Item", "SKU"]);
   const description = findColumn(header, ["Descrição do Item", "Descrição", "Produto", "Nome"]);
   return {
@@ -232,7 +232,7 @@ function readReportColumns(header: string[]): ReportColumns {
   };
 }
 
-function hasReportItemHeader(cells: string[]): boolean {
+function hasReportItemHeader(cells: unknown[]): boolean {
   const normalized = cells.map(normalizeHeader);
   return normalized.includes("ITEM") && normalized.some((cell) => cell.includes("DESCRICAODOITEM") || cell === "DESCRICAO");
 }
@@ -241,18 +241,18 @@ function isItemCode(value: string): boolean {
   return /^[\p{L}\d][\p{L}\d._/-]{0,39}$/u.test(cleanCell(value));
 }
 
-function isUnit(value: string): boolean {
+function isUnit(value: unknown): boolean {
   return /^(UN|UND|UNID|PC|PCA|PÇ|CX|KG|G|M|MT|CM|MM|L|LT|PAR|PR|KIT|RL|JG)$/i.test(cleanCell(value));
 }
 
-function numbersAfterUnit(cells: string[]): { unitIndex: number; values: number[] } | null {
+function numbersAfterUnit(cells: unknown[]): { unitIndex: number; values: number[] } | null {
   const unitIndex = cells.findIndex(isUnit);
   if (unitIndex < 0) return null;
   const values = cells.slice(unitIndex + 1).map(parseLocaleNumber).filter((value): value is number => value !== undefined);
   return values.length ? { unitIndex, values } : null;
 }
 
-function reportItemFromRow(cells: string[], columns: ReportColumns): ParsedReportItem | null {
+function reportItemFromRow(cells: unknown[], columns: ReportColumns): ParsedReportItem | null {
   const code = columns.code >= 0 ? cleanCell(cells[columns.code]) : "";
   const description = columns.description >= 0 ? cleanCell(cells[columns.description]) : "";
   if (!isItemCode(code) || !description) return null;
@@ -268,7 +268,7 @@ function reportItemFromRow(cells: string[], columns: ReportColumns): ParsedRepor
   return item;
 }
 
-function fillReportItemValues(item: ParsedReportItem, cells: string[], columns: ReportColumns): void {
+function fillReportItemValues(item: ParsedReportItem, cells: unknown[], columns: ReportColumns): void {
   const readAt = (column: number) => column < 0 ? undefined : parseLocaleNumber(cells[column]);
   const quantity = readAt(columns.quantity);
   const unitPrice = readAt(columns.unitPrice);
@@ -295,27 +295,27 @@ function fillReportItemValues(item: ParsedReportItem, cells: string[], columns: 
   }
 }
 
-function markerOrderCode(cells: string[]): string | null {
-  const text = cells.join(" ").replace(/\s+/g, " ");
+function markerOrderCode(cells: unknown[]): string | null {
+  const text = cells.map(cleanCell).join(" ").replace(/\s+/g, " ");
   return text.match(/Pedido\s+de\s+Venda\s*:?\s*(\d{1,})/i)?.[1] || null;
 }
 
-function setReportMetadata(order: OrderImportInput, cells: string[]): void {
-  const customerValue = findLabelValue(cells, /^CLIENTE/);
+function setReportMetadata(order: OrderImportInput, cells: unknown[]): void {
+  const customerValue = cleanCell(findLabelValue(cells, /^CLIENTE/));
   if (customerValue) order.cliente = parseCustomer(customerValue);
-  const payment = findLabelValue(cells, /^CONDPAG/);
+  const payment = cleanCell(findLabelValue(cells, /^CONDPAG/));
   if (payment) order.formaPagamento = normalizePayment(payment);
-  const paymentTerms = findLabelValue(cells, /^PRAZOS/);
+  const paymentTerms = cleanCell(findLabelValue(cells, /^PRAZOS/));
   if (paymentTerms) order.prazos = paymentTerms;
-  const representative = findLabelValue(cells, /^CONSULTOR/);
+  const representative = cleanCell(findLabelValue(cells, /^CONSULTOR/));
   if (representative) order.representante = representative;
   const delivery = findExactLabelValue(cells, "PREVISAO");
-  if (delivery) order.dataLimite = dateToIso(delivery) || delivery;
+  if (cleanCell(delivery)) order.dataLimite = dateToIso(delivery) || cleanCell(delivery);
   const promised = findLabelValue(cells, /^PROMENT/);
-  if (promised) order.promEntrega = dateToIso(promised) || promised;
+  if (cleanCell(promised)) order.promEntrega = dateToIso(promised) || cleanCell(promised);
 }
 
-function parseReportRows(rows: string[][]): OrderImportInput[] {
+function parseReportRows(rows: unknown[][]): OrderImportInput[] {
   const ordersByCode = new Map<string, OrderImportInput>();
   let current: OrderImportInput | null = null;
   let lastItem: ParsedReportItem | null = null;
@@ -403,13 +403,13 @@ const TABLE_COLUMNS = {
 
 type TableColumnIndexes = Record<keyof typeof TABLE_COLUMNS, number>;
 
-function readTableColumnIndexes(header: string[]): TableColumnIndexes {
+function readTableColumnIndexes(header: unknown[]): TableColumnIndexes {
   return Object.fromEntries(
     Object.entries(TABLE_COLUMNS).map(([key, aliases]) => [key, findColumn(header, aliases)]),
   ) as TableColumnIndexes;
 }
 
-function findTableHeaderIndex(rows: string[][]): number {
+function findTableHeaderIndex(rows: unknown[][]): number {
   return rows.findIndex((row) => {
     const columns = readTableColumnIndexes(row);
     return columns.orderCode >= 0 && (columns.itemCode >= 0 || columns.description >= 0) &&
@@ -417,7 +417,7 @@ function findTableHeaderIndex(rows: string[][]): number {
   });
 }
 
-function parseTableRows(rows: string[][]): OrderImportInput[] {
+function parseTableRows(rows: unknown[][]): OrderImportInput[] {
   const headerIndex = findTableHeaderIndex(rows);
   if (headerIndex < 0) throw new Error("Não encontrei um cabeçalho tabular com pedido, produto, quantidade e preço unitário.");
   const headers = rows[headerIndex] || [];
@@ -453,8 +453,9 @@ function parseTableRows(rows: string[][]): OrderImportInput[] {
     if (payment) order.formaPagamento = payment;
     const terms = columns.terms >= 0 ? cleanCell(row[columns.terms]) : "";
     if (terms) order.prazos = terms;
-    const delivery = columns.delivery >= 0 ? cleanCell(row[columns.delivery]) : "";
-    if (delivery) order.dataLimite = dateToIso(delivery) || delivery;
+    const deliveryValue = columns.delivery >= 0 ? row[columns.delivery] : "";
+    const delivery = cleanCell(deliveryValue);
+    if (delivery) order.dataLimite = dateToIso(deliveryValue) || delivery;
     const orderNotes = columns.orderNotes >= 0 ? cleanCell(row[columns.orderNotes]) : "";
     if (orderNotes) order.observacoes = orderNotes;
 
@@ -482,10 +483,10 @@ function parseTableRows(rows: string[][]): OrderImportInput[] {
   return result;
 }
 
-function normalizeRows(rows: unknown[][]): string[][] {
+function normalizeRows(rows: unknown[][]): unknown[][] {
   return rows
-    .map((row) => row.map((cell) => cleanCell(cell)))
-    .filter((row) => row.some(Boolean));
+    .map((row) => row.map((cell) => cell instanceof Date || typeof cell === "number" ? cell : cleanCell(cell)))
+    .filter((row) => row.some((cell) => cell instanceof Date || (typeof cell === "number" && Number.isFinite(cell)) || Boolean(cleanCell(cell))));
 }
 
 export function parseOrderImportRows(rows: unknown[][]): ParsedOrderImportFile["payload"] {
@@ -508,11 +509,11 @@ export function parseOrderImportCsvText(text: string): OrderImportPayload {
 export async function parseOrderImportWorkbook(buffer: ArrayBuffer): Promise<OrderImportPayload> {
   const XLSX = await import("xlsx");
   const workbook = XLSX.read(buffer, { cellDates: true });
-  let firstNonEmptySheetRows: string[][] | null = null;
+  let firstNonEmptySheetRows: unknown[][] | null = null;
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
     if (!sheet) continue;
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: false, defval: "", blankrows: false });
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: "", blankrows: false });
     if (!rows.length) continue;
     const normalized = normalizeRows(rows);
     if (!normalized.length) continue;
