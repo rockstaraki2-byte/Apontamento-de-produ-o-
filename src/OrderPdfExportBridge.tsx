@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo } from "react";
+import { auth } from "./firebase";
 import type { useDatabase } from "./useDatabase";
 type DatabaseState = ReturnType<typeof useDatabase>;
 import type { Order, User } from "./types";
@@ -315,7 +316,114 @@ function AutomationController({ currentUser, db }: { currentUser: User; db: Data
   return null;
 }
 
+function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: DatabaseState }) {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const [payloadText, setPayloadText] = React.useState("");
+  const [result, setResult] = React.useState<any>(null);
+  const [busy, setBusy] = React.useState<"validate" | "import" | null>(null);
+  const [validatedPayload, setValidatedPayload] = React.useState(false);
+
+  const canUse = typeof window !== "undefined" &&
+    window.location.pathname === "/pedidos" &&
+    currentUser.role === "GERENCIA" &&
+    currentUser.tenantId === "imperio" &&
+    db.activeTenantId === "imperio";
+
+  if (!canUse) return null;
+
+  const sendPayload = async (validateOnly: boolean) => {
+    let payload: unknown;
+    try {
+      payload = JSON.parse(payloadText);
+    } catch {
+      setResult({ erro: "JSON_INVALIDO", mensagem: "Confira a sintaxe do JSON e tente novamente." });
+      setValidatedPayload(false);
+      return;
+    }
+    if (!payload || typeof payload !== "object" || !Array.isArray((payload as any).pedidos) || !(payload as any).pedidos.length) {
+      setResult({ erro: "PEDIDOS_INVALIDOS", mensagem: "O JSON precisa conter uma lista não vazia em pedidos." });
+      setValidatedPayload(false);
+      return;
+    }
+
+    setBusy(validateOnly ? "validate" : "import");
+    setResult(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error("Sessão Firebase indisponível. Entre novamente no ApontaPRO.");
+      const response = await fetch(validateOnly ? "/api/pedidos/importar/validar" : "/api/pedidos/importar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(payload),
+      });
+      const body = await response.json();
+      setResult(body);
+      const passed = response.ok && Number(body?.resumo?.comErro || 0) === 0;
+      setValidatedPayload(validateOnly && passed);
+    } catch (error: any) {
+      setResult({ erro: "FALHA_NA_IMPORTACAO", mensagem: error?.message || "Não foi possível enviar o lote." });
+      setValidatedPayload(false);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      {!isOpen ? (
+        <button
+          type="button"
+          onClick={() => { setIsOpen(true); setResult(null); setValidatedPayload(false); }}
+          className="fixed bottom-4 right-4 z-[90] rounded-full bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-xl hover:bg-indigo-800"
+        >
+          Importar via API
+        </button>
+      ) : (
+        <div className="fixed inset-0 z-[220] flex items-center justify-center bg-slate-950/55 p-4">
+          <section role="dialog" aria-modal="true" aria-label="Importar pedidos via API" className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <header className="flex items-center justify-between border-b px-5 py-4">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-800">Importar pedidos via API</h2>
+                <p className="mt-1 text-xs text-slate-500">Acesso restrito à Gerência do tenant Império.</p>
+              </div>
+              <button type="button" onClick={() => setIsOpen(false)} className="rounded-lg px-3 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100">Fechar</button>
+            </header>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-5">
+              <label htmlFor="api-order-import-json" className="text-xs font-bold text-slate-700">Payload JSON</label>
+              <textarea
+                id="api-order-import-json"
+                aria-label="Payload JSON"
+                value={payloadText}
+                onChange={(event) => { setPayloadText(event.target.value); setResult(null); setValidatedPayload(false); }}
+                placeholder='{"tenantId":"imperio","pedidos":[...]}'
+                className="min-h-56 flex-1 rounded-xl border border-slate-300 p-3 font-mono text-xs text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
+              />
+              <div className="flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={() => sendPayload(true)} disabled={!!busy || !payloadText.trim()} className="rounded-lg border border-indigo-200 px-4 py-2 text-xs font-bold text-indigo-700 disabled:opacity-50">
+                  {busy === "validate" ? "Validando…" : "Validar lote"}
+                </button>
+                <button type="button" onClick={() => sendPayload(false)} disabled={!!busy || !validatedPayload} className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-bold text-white disabled:opacity-50">
+                  {busy === "import" ? "Lançando…" : "Lançar pedidos validados"}
+                </button>
+              </div>
+              {result && (
+                <pre className="max-h-72 overflow-auto rounded-xl bg-slate-950 p-3 text-[11px] leading-5 text-emerald-100">{JSON.stringify(result, null, 2)}</pre>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+    </>
+  );
+}
+
+
 export function OrderPdfExportBridge({ currentUser, db }: { currentUser: User | null; db: DatabaseState }) {
   if (!currentUser) return null;
-  return <AutomationController currentUser={currentUser} db={db} />;
+  return (
+    <>
+      <AutomationController currentUser={currentUser} db={db} />
+      <OrderApiImportPanel currentUser={currentUser} db={db} />
+    </>
+  );
 }
