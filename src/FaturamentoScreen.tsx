@@ -38,6 +38,7 @@ import {
   planningReservationWarning,
 } from "./stockAvailability";
 import { resolveCompanyInfo, CompanyLogo } from "./utils/companyUtils";
+import { FaturamentoCsvImport } from "./BillingCsvImport";
 
 // Simulated lightweight barcode SVG generator for labels
 function SimulatedBarcode({ code }: { code: string }) {
@@ -1427,6 +1428,7 @@ Isso concluirá as demandas e aplicará baixas no estoque de acabados.`;
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <FaturamentoCsvImport db={db} currentUser={currentUser} />
         </div>
       </div>
 

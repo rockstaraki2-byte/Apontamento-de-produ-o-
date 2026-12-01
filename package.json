@@ -14,6 +14,7 @@
     "test:api-emulator": "tsx --test tests/tenantProvisioningApi.test.ts",
     "test:order-import": "tsx --test tests/orderImport.test.ts",
     "test:order-import-files": "node --import tsx --test tests/orderImportFileParser.test.ts",
+    "test:billing-import-files": "node --import tsx --test tests/billingImportFileParser.test.ts",
     "test:teksystem-sync": "tsx --test tests/teksystemSync.test.ts",
     "test:teksystem-writer": "tsx --test tests/teksystemWriter.test.ts",
     "teksystem:writer:status": "tsx tools/teksystem-sync-agent.ts writer-status",
