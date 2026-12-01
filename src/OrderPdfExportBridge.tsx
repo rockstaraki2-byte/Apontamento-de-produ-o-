@@ -452,7 +452,7 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
     idle: "",
     reading: "Lendo e organizando o arquivo…",
     fileError: "Não foi possível ler os dados. Confira o arquivo e tente novamente.",
-    ready: "Arquivo pronto. Próxima etapa: validação.",
+    ready: "Dados prontos. Próxima etapa: validação.",
     validating: `Validando ${progressOrderCount ? `${progressOrderCount} pedidos` : "o lote"} no sistema…`,
     validated: "Validação concluída. Confira o resultado antes do lançamento.",
     validationError: "Validação concluída com pendências. Revise os dados e valide novamente.",
@@ -469,7 +469,12 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
       {!isOpen ? (
         <button
           type="button"
-          onClick={() => { setIsOpen(true); setResult(null); setValidatedPayload(false); }}
+          onClick={() => {
+            setIsOpen(true);
+            setResult(null);
+            setValidatedPayload(false);
+            setProgressStage(fileSummary ? "ready" : "idle");
+          }}
           className="fixed bottom-4 right-4 z-[90] rounded-full bg-indigo-700 px-4 py-2 text-xs font-bold text-white shadow-xl hover:bg-indigo-800"
         >
           Importar pedidos
@@ -482,7 +487,7 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
                 <h2 className="text-base font-extrabold text-slate-800">Importar pedidos</h2>
                 <p className="mt-1 text-xs text-slate-500">Selecione um CSV ou Excel, confira a validação e confirme o lançamento.</p>
               </div>
-              <button type="button" onClick={() => setIsOpen(false)} className="rounded-lg px-3 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100">Fechar</button>
+              <button type="button" onClick={() => setIsOpen(false)} disabled={!!busy} className="rounded-lg px-3 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50">Fechar</button>
             </header>
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-5">
               <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-4">
@@ -540,7 +545,7 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
                     )}
                   </div>
                   <div className="mt-3 grid grid-cols-3 gap-2 text-[10px] font-bold">
-                    {["Arquivo", "Validação", "Lançamento"].map((label, index) => {
+                    {["Preparação", "Validação", "Lançamento"].map((label, index) => {
                       const done = index < completedProgressSteps;
                       const active = index === activeProgressStep;
                       const color = done
