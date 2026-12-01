@@ -9,6 +9,7 @@ import {
   matchRepresentative,
   normalizeDeliveryDate,
   normalizePaymentTerms,
+  isAllowedOrderImportSession,
   resolveFiscalType,
   resolveRET,
   type CatalogSnapshot,
@@ -96,6 +97,14 @@ class FakeRepo implements OrderImportRepository {
 }
 
 const meta = { tenantId: "imperio", origem: "TEKSYSTEM_PDF", solicitadoPor: "teste", now: fixedNow };
+
+test("sessão Firebase só autoriza GERENCIA no tenant imperio", () => {
+  assert.equal(isAllowedOrderImportSession({ uid: "gerente-1", role: "GERENCIA", tenantId: "imperio" }), true);
+  assert.equal(isAllowedOrderImportSession({ uid: "gerente-1", role: "GERENCIA", tenantId: "outro" }), false);
+  assert.equal(isAllowedOrderImportSession({ uid: "admin-1", role: "ADMIN", tenantId: "imperio" }), false);
+  assert.equal(isAllowedOrderImportSession({ uid: "gerente-1", role: "GERENCIA", tenantId: "global" }), false);
+  assert.equal(isAllowedOrderImportSession({ role: "GERENCIA", tenantId: "imperio" }), false);
+});
 
 test("1. pedido novo é criado", async () => {
   const repo = new FakeRepo();
