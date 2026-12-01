@@ -64,6 +64,17 @@ function buildManifest(
   const invalidIndex = lines.findIndex((line) => {
     const gross = Number(line.grossAmount);
     const discount = Number(line.discountAmount);
+    const zeroValueAssistance =
+      line.documentType === "ASSISTENCIA" &&
+      line.zeroValueConfirmed === true &&
+      Number(line.unitPrice) === 0 &&
+      gross === 0 &&
+      discount === 0;
+    const amountStillMissing =
+      line.requiresAmountReview &&
+      !zeroValueAssistance &&
+      Number(line.unitPrice) <= 0 &&
+      gross <= 0;
     return !line.orderCode ||
       !line.productCode ||
       !line.customerCode ||
@@ -74,15 +85,26 @@ function buildManifest(
       !Number.isFinite(line.quantity) ||
       line.quantity <= 0 ||
       !Number.isFinite(line.unitPrice) ||
-      line.unitPrice <= 0 ||
+      (line.unitPrice <= 0 && !zeroValueAssistance) ||
       !Number.isFinite(gross) ||
-      gross <= 0 ||
+      (gross <= 0 && !zeroValueAssistance) ||
       !Number.isFinite(discount) ||
       discount < 0 ||
       discount > gross + 0.01 ||
-      gross - discount <= 0;
+      (gross - discount <= 0 && !zeroValueAssistance) ||
+      amountStillMissing;
   });
   if (invalidIndex >= 0) {
+    const line = lines[invalidIndex];
+    if (
+      line.documentType === "ASSISTENCIA" &&
+      line.requiresAmountReview &&
+      !line.zeroValueConfirmed &&
+      Number(line.unitPrice) <= 0 &&
+      Number(line.grossAmount) <= 0
+    ) {
+      throw new Error("Assistência da linha " + line.lineNumber + ": informe o valor ou confirme que será lançada sem cobrança.");
+    }
     throw new Error("Revise quantidade, preço, desconto e total da linha " + (invalidIndex + 1) + ".");
   }
 
@@ -95,6 +117,10 @@ function buildManifest(
       const discountAmount = roundMoney(Number(line.discountAmount));
       return {
         lineKey: line.lineKey,
+        documentType: line.documentType,
+        assistanceReason: String(line.assistanceReason || "").trim(),
+        zeroValueConfirmed: Boolean(line.zeroValueConfirmed),
+        amountInferredFromInvoiceTotal: Boolean(line.amountInferredFromInvoiceTotal),
         orderCode: String(line.orderCode).trim(),
         customerCode: String(line.customerCode).trim(),
         customerName: String(line.customerName).trim(),
@@ -164,16 +190,31 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
         updated.discountAmount = roundMoney(updated.grossAmount * discountRate);
       } else if (field === "grossAmount") {
         updated.grossAmount = roundMoney(value);
+        if (line.unitPrice <= 0 && value > 0 && updated.quantity > 0) {
+          updated.unitPrice = Math.round((value / updated.quantity + Number.EPSILON) * 10000) / 10000;
+        }
         updated.discountAmount = roundMoney(updated.grossAmount * discountRate);
       } else {
         updated.discountAmount = roundMoney(value);
       }
+      if (field !== "quantity") updated.zeroValueConfirmed = false;
+      if (updated.unitPrice > 0 && updated.grossAmount > 0) updated.requiresAmountReview = false;
       updated.discountPercent = updated.grossAmount > 0
         ? Math.round((updated.discountAmount / updated.grossAmount) * 1000000) / 10000
         : 0;
       updated.netAmount = roundMoney(updated.grossAmount - updated.discountAmount);
       return updated;
     }));
+    setInspection(null);
+    setApplyResult(null);
+    setError("");
+    setStage("ready");
+  };
+
+  const setZeroValueConfirmed = (lineIndex: number, confirmed: boolean) => {
+    setLines((current) => current.map((line, index) =>
+      index === lineIndex ? { ...line, zeroValueConfirmed: confirmed } : line,
+    ));
     setInspection(null);
     setApplyResult(null);
     setError("");
@@ -287,6 +328,13 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
     discount: sum.discount + Number(line.discountAmount || 0),
     net: sum.net + Number(line.grossAmount || 0) - Number(line.discountAmount || 0),
   }), { gross: 0, discount: 0, net: 0 });
+  const assistanceNeedsReviewCount = lines.filter((line) =>
+    line.documentType === "ASSISTENCIA" &&
+    line.requiresAmountReview &&
+    !line.zeroValueConfirmed &&
+    Number(line.unitPrice) <= 0 &&
+    Number(line.grossAmount) <= 0,
+  ).length;
   const inspectCounts = inspection?.counts || {};
   const resultCounts = applyResult?.counts || {};
   const canApply = Boolean(inspection && !applyResult && !busy && stage === "validated");
@@ -434,6 +482,15 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                       : ""}
                   </div>
 
+                  {parsed.assistanceCount > 0 && (
+                    <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-950">
+                      {parsed.assistanceCount} linha(s) de assistência foram mantidas no lote.
+                      {assistanceNeedsReviewCount > 0
+                        ? " " + assistanceNeedsReviewCount + " ainda estão sem valor no CSV: informe o preço ou confirme o lançamento sem cobrança."
+                        : ""}
+                    </div>
+                  )}
+
                   {inspection && (
                     <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3 text-sm text-indigo-950">
                       Conferência no sistema: {Number(inspectCounts.ordersFound || 0)} registro(s) de pedido,
@@ -491,6 +548,33 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                                 <td className="px-3 py-2 max-w-[290px]">
                                   <div className="font-bold text-slate-800">{line.productCode}</div>
                                   <div className="text-slate-600 whitespace-normal">{line.productDescription}</div>
+                                  {line.documentType === "ASSISTENCIA" && (
+                                    <div className="mt-1 rounded-md bg-amber-100 px-2 py-1 text-[11px] font-bold text-amber-900">
+                                      Assistência{line.assistanceReason ? " · Motivo: " + line.assistanceReason : ""}
+                                    </div>
+                                  )}
+                                  {line.amountInferredFromInvoiceTotal && (
+                                    <div className="mt-1 text-[11px] text-sky-800">
+                                      Valor obtido do total das duplicatas, pois esta fatura tem um único item.
+                                    </div>
+                                  )}
+                                  {line.requiresAmountReview && (
+                                    <div className="mt-1 text-[11px] text-amber-800">
+                                      O romaneio não informou o valor desta assistência.
+                                    </div>
+                                  )}
+                                  {line.documentType === "ASSISTENCIA" && line.requiresAmountReview && Number(line.unitPrice) === 0 && Number(line.grossAmount) === 0 && (
+                                    <label className="mt-1 flex items-start gap-1 text-[11px] text-slate-700">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(line.zeroValueConfirmed)}
+                                        disabled={Boolean(applyResult) || Boolean(busy)}
+                                        onChange={(event) => setZeroValueConfirmed(index, event.currentTarget.checked)}
+                                        className="mt-0.5 accent-amber-600"
+                                      />
+                                      <span>Confirmo que esta assistência será lançada sem cobrança (R$ 0,00).</span>
+                                    </label>
+                                  )}
                                   {inspection && (
                                     <div className="text-[11px] mt-1 text-slate-500">
                                       {inspection.products?.some((item: any) =>
@@ -516,7 +600,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                                   <input
                                     aria-label={"Preço unitário do item " + line.productCode}
                                     type="number"
-                                    min="0.0001"
+                                    min={line.documentType === "ASSISTENCIA" ? "0" : "0.0001"}
                                     step="0.0001"
                                     value={line.unitPrice}
                                     disabled={Boolean(applyResult) || Boolean(busy)}
@@ -533,7 +617,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                                   <input
                                     aria-label={"Valor bruto do item " + line.productCode}
                                     type="number"
-                                    min="0.01"
+                                    min={line.documentType === "ASSISTENCIA" ? "0" : "0.01"}
                                     step="0.01"
                                     value={line.grossAmount}
                                     disabled={Boolean(applyResult) || Boolean(busy)}

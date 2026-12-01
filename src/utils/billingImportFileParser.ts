@@ -18,6 +18,11 @@ export type BillingImportLine = {
   invoiceDate: string;
   sourcePage: number;
   lineNumber: number;
+  documentType: "PEDIDO" | "ASSISTENCIA";
+  assistanceReason: string;
+  requiresAmountReview: boolean;
+  zeroValueConfirmed: boolean;
+  amountInferredFromInvoiceTotal: boolean;
 };
 
 export type ParsedBillingImportFile = {
@@ -30,6 +35,7 @@ export type ParsedBillingImportFile = {
   totalDiscount: number;
   totalNet: number;
   adjustedUnitPriceCount: number;
+  assistanceCount: number;
   lines: BillingImportLine[];
 };
 
@@ -40,7 +46,10 @@ const METADATA_LABELS = new Set([
   "RSOCIAL", "FANTASIA", "CNPJCPF", "IERG", "ENDERECO", "BAIRRO",
   "COMPL", "CIDADEUF", "CEP", "TELEFONE", "BANCO", "PRAZOS",
   "PEDCONS", "ORDCOMPRA", "CONSULTOR", "SUPERVISOR", "TRANSP",
-  "PLACASVEIC", "DOCORIGEM",
+  "PLACASVEIC", "DOCORIGEM", "TOTALDUPLICATAS",
+]);
+const ITEM_SECTION_END_MARKERS = new Set([
+  "TOTAL", "MERCADORIA", "VOLUMES", "IMPOSTOS", "OUTROS", "DOC", "RECEBIDOITENSACIMA",
 ]);
 
 type InvoiceColumns = {
@@ -50,6 +59,7 @@ type InvoiceColumns = {
   unitPrice: number;
   discount: number;
   total: number;
+  reason: number;
 };
 
 type InvoiceBlock = {
@@ -61,6 +71,8 @@ type InvoiceBlock = {
   customerName: string;
   representativeName: string;
   orderCode: string;
+  documentType: "PEDIDO" | "ASSISTENCIA";
+  invoiceNetTotal?: number;
   columns: InvoiceColumns | null;
   sourcePage: number;
 };
@@ -227,8 +239,27 @@ function readColumns(cells: unknown[]): InvoiceColumns | null {
     unitPrice: cells.findIndex((cell) => ["VLRUNIT", "VALORUNITARIO", "PRECOUNITARIO"].includes(normalizeHeader(cell))),
     discount: cells.findIndex((cell) => ["VLRDESC", "VALORDODESCONTO", "DESCONTO"].includes(normalizeHeader(cell))),
     total: cells.findIndex((cell) => ["VLRTOTAL", "TOTAL", "VALORTOTAL"].includes(normalizeHeader(cell))),
+    reason: cells.findIndex((cell) => normalizeHeader(cell) === "MOTIVO"),
   };
-  return Object.values(indexes).every((index) => index >= 0) ? indexes : null;
+  const required = [indexes.code, indexes.description, indexes.quantity, indexes.unitPrice, indexes.discount, indexes.total];
+  return required.every((index) => index >= 0) ? indexes : null;
+}
+
+function parseColumnNumber(cells: unknown[], index: number): number | undefined {
+  for (const offset of [0, -1, -2, 1, 2]) {
+    const parsed = parseLocaleNumber(cells[index + offset]);
+    if (parsed !== undefined) return parsed;
+  }
+  return undefined;
+}
+
+function readColumnText(cells: unknown[], index: number): string {
+  if (index < 0) return "";
+  for (const offset of [0, -1, -2, 1, 2]) {
+    const value = cleanCell(cells[index + offset]);
+    if (value) return value;
+  }
+  return "";
 }
 
 function isInvoiceStart(cells: unknown[]): boolean {
@@ -259,6 +290,7 @@ function makeBlock(sourcePage: number): InvoiceBlock {
     customerName: "",
     representativeName: "",
     orderCode: "",
+    documentType: "PEDIDO",
     columns: null,
     sourcePage,
   };
@@ -271,7 +303,11 @@ function updateBlockMetadata(block: InvoiceBlock, cells: unknown[]): void {
   const invoiceDate = parseDate(valueAfterLabel(cells, "DATAFATURA"));
   const customerValue = valueAfterLabel(cells, "RSOCIAL");
   const representativeValue = valueAfterLabel(cells, "CONSULTOR");
+  const invoiceNetTotal = parseLocaleNumber(valueAfterLabel(cells, "TOTALDUPLICATAS"));
+  const documentType = cells.map(normalizeHeader).find((value) => value === "PEDIDO" || value === "ASSISTENCIA");
 
+  if (invoiceNetTotal !== undefined) block.invoiceNetTotal = invoiceNetTotal;
+  if (documentType) block.documentType = documentType as "PEDIDO" | "ASSISTENCIA";
   if (loadNumber) block.loadNumber = loadNumber;
   if (deliveryNumber) block.deliveryNumber = deliveryNumber;
   if (noteNumber) block.invoiceNumber = noteNumber;
@@ -308,12 +344,16 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
   let current: InvoiceBlock | null = null;
   let currentOrderCode = "";
   let pageNumber = 0;
+  let itemSectionEnded = false;
+  const blocksByPage = new Map<number, InvoiceBlock>();
 
   rows.forEach((row, rowIndex) => {
     if (isInvoiceStart(row)) {
       if (current && current.columns && currentOrderCode) pageNumber += 1;
       current = makeBlock(pageNumber + 1);
       currentOrderCode = "";
+      itemSectionEnded = false;
+      blocksByPage.set(current.sourcePage, current);
       updateBlockMetadata(current, row);
       return;
     }
@@ -329,27 +369,54 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
     const originOrder = sourceOrderCode(row);
     if (originOrder) currentOrderCode = originOrder;
 
-    if (!current.columns) return;
+    if (!current.columns || itemSectionEnded) return;
+    if (row.some((cell) => ITEM_SECTION_END_MARKERS.has(normalizeHeader(cell)))) {
+      itemSectionEnded = true;
+      return;
+    }
+
     const productCode = cleanCell(row[current.columns.code]);
     const productDescription = cleanCell(row[current.columns.description]);
+    const quantity = parseColumnNumber(row, current.columns.quantity);
     if (!productCode && !productDescription) return;
     if (!productCode || !productDescription) {
+      if (quantity === undefined) return;
       throw new Error("Linha " + (rowIndex + 1) + ": não consegui identificar código e descrição do item.");
     }
 
-    const quantity = parseLocaleNumber(row[current.columns.quantity]);
-    const sourceUnitPrice = parseLocaleNumber(row[current.columns.unitPrice]);
-    const discountAmount = parseLocaleNumber(row[current.columns.discount]) ?? 0;
-    const printedTotal = parseLocaleNumber(row[current.columns.total]);
-    if (quantity === undefined || sourceUnitPrice === undefined || printedTotal === undefined) {
+    const rawUnitPrice = parseColumnNumber(row, current.columns.unitPrice);
+    const discountAmount = parseColumnNumber(row, current.columns.discount) ?? 0;
+    const rawPrintedTotal = parseColumnNumber(row, current.columns.total);
+    const isAssistance = current.documentType === "ASSISTENCIA";
+    if (
+      quantity === undefined ||
+      (!isAssistance && (rawUnitPrice === undefined || rawPrintedTotal === undefined))
+    ) {
       throw new Error("Linha " + (rowIndex + 1) + ": confira quantidade, Vlr.Unit., Vlr.Desc. e Vlr.Total.");
     }
     if (!currentOrderCode) {
       throw new Error("Linha " + (rowIndex + 1) + ": não encontrei o Doc.Origem do pedido.");
     }
 
-    const grossAmount = round(printedTotal + discountAmount, 2);
-    const netAmount = round(printedTotal, 2);
+    const unitPrice = rawUnitPrice ?? (
+      rawPrintedTotal !== undefined && quantity > 0
+        ? round((rawPrintedTotal + discountAmount) / quantity, 4)
+        : 0
+    );
+    const grossAmount = rawPrintedTotal !== undefined
+      ? round(rawPrintedTotal + discountAmount, 2)
+      : rawUnitPrice !== undefined
+        ? round(quantity * rawUnitPrice, 2)
+        : 0;
+    const netAmount = rawPrintedTotal !== undefined
+      ? round(rawPrintedTotal, 2)
+      : round(grossAmount - discountAmount, 2);
+    const requiresAmountReview = isAssistance && (
+      (rawUnitPrice === undefined && rawPrintedTotal === undefined) ||
+      unitPrice <= 0 ||
+      grossAmount <= 0
+    );
+    const assistanceReason = readColumnText(row, current.columns.reason);
     const invoiceDate = current.invoiceDate;
     const invoiceNumber = current.invoiceNumber || current.deliveryNumber || current.loadNumber;
     const deliveryNumber = current.deliveryNumber || current.loadNumber;
@@ -357,7 +424,12 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
     if (!invoiceDate || !invoiceNumber || !current.customerCode || !current.customerName || !productCode) {
       throw new Error("O romaneio precisa trazer Data Fatura, Entrega/Nota, código e nome do cliente.");
     }
-    if (quantity <= 0 || sourceUnitPrice <= 0 || grossAmount <= 0 || netAmount <= 0 || discountAmount < 0 || discountAmount > grossAmount + 0.01) {
+    if (
+      quantity <= 0 ||
+      (!requiresAmountReview && (unitPrice <= 0 || grossAmount <= 0 || netAmount <= 0)) ||
+      discountAmount < 0 ||
+      discountAmount > grossAmount + 0.01
+    ) {
       throw new Error("Linha " + (rowIndex + 1) + ": quantidade, preço, desconto ou total inválido.");
     }
 
@@ -371,8 +443,8 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
       productCode,
       productDescription,
       quantity: round(quantity, 4),
-      unitPrice: round(sourceUnitPrice, 4),
-      sourceUnitPrice: round(sourceUnitPrice, 4),
+      unitPrice: round(unitPrice, 4),
+      sourceUnitPrice: round(unitPrice, 4),
       grossAmount,
       discountAmount: round(discountAmount, 2),
       discountPercent: grossAmount > 0 ? round((discountAmount / grossAmount) * 100, 4) : 0,
@@ -382,8 +454,30 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
       invoiceDate,
       sourcePage: current.sourcePage,
       lineNumber,
+      documentType: current.documentType,
+      assistanceReason,
+      requiresAmountReview,
+      zeroValueConfirmed: false,
+      amountInferredFromInvoiceTotal: false,
     });
   });
+
+  for (const line of lines) {
+    if (line.documentType !== "ASSISTENCIA" || !line.requiresAmountReview) continue;
+    const block = blocksByPage.get(line.sourcePage);
+    const linesInBlock = lines.filter((candidate) => candidate.sourcePage === line.sourcePage);
+    if (!block || block.invoiceNetTotal === undefined || block.invoiceNetTotal <= 0 || linesInBlock.length !== 1) continue;
+
+    line.netAmount = round(block.invoiceNetTotal, 2);
+    line.grossAmount = round(line.netAmount + line.discountAmount, 2);
+    line.unitPrice = round(line.grossAmount / line.quantity, 4);
+    line.sourceUnitPrice = line.unitPrice;
+    line.discountPercent = line.grossAmount > 0
+      ? round((line.discountAmount / line.grossAmount) * 100, 4)
+      : 0;
+    line.requiresAmountReview = false;
+    line.amountInferredFromInvoiceTotal = true;
+  }
 
   if (lines.length === 0) {
     throw new Error("Não encontrei itens de faturamento. Use um romaneio CSV com Carga, Entrega, Data Fatura, Doc.Origem e os cabeçalhos dos itens.");
@@ -408,6 +502,7 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
     totalDiscount: round(lines.reduce((sum, line) => sum + line.discountAmount, 0), 2),
     totalNet: round(lines.reduce((sum, line) => sum + line.netAmount, 0), 2),
     adjustedUnitPriceCount,
+    assistanceCount: lines.filter((line) => line.documentType === "ASSISTENCIA").length,
     lines,
   };
 }

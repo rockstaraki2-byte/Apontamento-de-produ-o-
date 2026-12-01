@@ -98,11 +98,13 @@ function normalizeManifest(raw: any) {
       excluded.push({ index, reason: "INVALID_LINE" });
       return;
     }
-    if (row.nonCommercial === true || String(row.documentType || "").toUpperCase() === "ASSISTENCIA") {
-      excluded.push({ orderCode: cleanCode(row.orderCode), reason: "NON_COMMERCIAL_ASSISTANCE" });
+    if (row.nonCommercial === true) {
+      excluded.push({ orderCode: cleanCode(row.orderCode), reason: "NON_COMMERCIAL_LINE" });
       return;
     }
 
+    const rawDocumentType = cleanCode(row.documentType).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+    const documentType = rawDocumentType === "ASSISTENCIA" ? "ASSISTENCIA" : "PEDIDO";
     const orderCode = cleanCode(row.orderCode);
     const productCode = cleanCode(row.productCode);
     const customerCode = cleanCode(row.customerCode);
@@ -126,6 +128,13 @@ function normalizeManifest(raw: any) {
       row.discountPercent === undefined || row.discountPercent === null || row.discountPercent === ""
         ? undefined
         : rounded(Number(row.discountPercent), 4);
+    const allowZeroValueAssistance =
+      documentType === "ASSISTENCIA" &&
+      row.zeroValueConfirmed === true &&
+      unitPrice === 0 &&
+      grossAmount === 0 &&
+      discountAmount === 0 &&
+      netAmount === 0;
     const invoiceDate = cleanCode(row.invoiceDate) || documentDate;
     const timestamp = lineTimestamp(invoiceDate);
 
@@ -137,7 +146,7 @@ function normalizeManifest(raw: any) {
       !Number.isFinite(quantity) ||
       quantity <= 0 ||
       !Number.isFinite(unitPrice) ||
-      unitPrice <= 0 ||
+      (unitPrice <= 0 && !allowZeroValueAssistance) ||
       !Number.isFinite(grossAmount) ||
       grossAmount < 0 ||
       !Number.isFinite(discountAmount) ||
@@ -182,7 +191,7 @@ function normalizeManifest(raw: any) {
       excluded.push({ orderCode, productCode, reason: "DUPLICATE_MANIFEST_LINE_KEY" });
       return;
     }
-    if (netAmount <= 0) {
+    if (netAmount <= 0 && !allowZeroValueAssistance) {
       excluded.push({ orderCode, productCode, reason: "NO_COMMERCIAL_VALUE" });
       return;
     }
@@ -199,6 +208,10 @@ function normalizeManifest(raw: any) {
       productCode,
       productBaseCode,
       productDescription: cleanCode(row.productDescription),
+      documentType,
+      assistanceReason: cleanCode(row.assistanceReason),
+      zeroValueConfirmed: allowZeroValueAssistance,
+      amountInferredFromInvoiceTotal: row.amountInferredFromInvoiceTotal === true,
       quantity,
       unitPrice,
       grossAmount,
@@ -709,6 +722,7 @@ async function apply(db: any, manifest: any, claims: any) {
           line.orderCode,
           line.customerCode,
           line.productCode,
+          line.documentType,
           normalizeName(line.color),
           normalizeName(line.size),
           normalizeName(line.variation),
@@ -896,6 +910,9 @@ async function apply(db: any, manifest: any, claims: any) {
         documentQuantity: line.documentQuantity ?? line.quantity,
         quantityPreviouslyBilledForDocument: line.quantityPreviouslyBilledForDocument || 0,
         invoiceDescription: line.productDescription,
+        invoiceDocumentType: line.documentType,
+        invoiceReason: line.assistanceReason,
+        invoiceAmountInferredFromTotal: line.amountInferredFromInvoiceTotal,
         invoiceUnitPrice: line.unitPrice,
         invoiceEffectiveUnitPrice: rounded(line.grossAmount / line.quantity, 6),
         invoiceGrossAmount,
