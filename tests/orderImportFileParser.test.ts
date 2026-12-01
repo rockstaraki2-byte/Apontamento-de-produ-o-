@@ -95,8 +95,10 @@ test("reads a real XLSX workbook through the same table mapper", async () => {
   const workbook = XLSX.utils.book_new();
   const sheet = XLSX.utils.aoa_to_sheet([
     ["Pedido", "Código do Cliente", "Nome do Cliente", "Forma de Pagamento", "Prazos", "Data de Entrega", "Código do Item", "Descrição", "Família", "Quantidade", "Preço Unitário", "Observação"],
-    ["9102", "370", "Loja Exemplo", "PIX", "0", "2026-12-06", "12.3", "Base metálica", "INDEFINIDA", 3, 12.5, "Sem rebarba"],
+    ["9102", "370", "Loja Exemplo", "PIX", "0", new Date(Date.UTC(2026, 11, 6)), "12.3", "Base metálica", "INDEFINIDA", 1000, 12.5, "Sem rebarba"],
   ]);
+  sheet["F2"].z = "m/d/yy";
+  sheet["J2"].z = "#,##0";
   XLSX.utils.book_append_sheet(workbook, sheet, "Pedidos");
   const written = XLSX.write(workbook, { bookType: "xlsx", type: "array" }) as ArrayBuffer | Uint8Array;
   const buffer = written instanceof ArrayBuffer
@@ -106,6 +108,7 @@ test("reads a real XLSX workbook through the same table mapper", async () => {
   assert.equal(payload.pedidos?.length, 1);
   assert.equal(payload.pedidos?.[0].codigoPedido, "9102");
   assert.equal(payload.pedidos?.[0].formaPagamento, "PIX");
-  assert.equal(payload.pedidos?.[0].itens?.[0].quantidade, 3);
+  assert.equal(payload.pedidos?.[0].dataLimite, "2026-12-06");
+  assert.equal(payload.pedidos?.[0].itens?.[0].quantidade, 1000);
   assert.equal(payload.pedidos?.[0].itens?.[0].observacoes, "Sem rebarba");
 });
