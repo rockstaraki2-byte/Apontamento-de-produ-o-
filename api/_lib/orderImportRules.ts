@@ -143,6 +143,15 @@ export interface FiscalResolution {
   warnings: string[];
 }
 
+export function isAllowedOrderImportSession(claims: {
+  uid?: unknown;
+  role?: unknown;
+  tenantId?: unknown;
+}): boolean {
+  return claims.role === "GERENCIA" && claims.tenantId === "imperio" &&
+    typeof claims.uid === "string" && claims.uid.trim().length > 0;
+}
+
 const COLOR_BY_SUFFIX: Record<string, string> = {
   ".1": "ZINCADO",
   ".3": "PRETO FOSCO",
