@@ -7,6 +7,18 @@ import type { Order, User } from "./types";
 import { findCustomerForOrder } from "./searchUtils";
 
 type PrintFilter = "NAO_IMPRESSOS" | "IMPRESSOS" | "TODOS";
+type ImportProgressStage =
+  | "idle"
+  | "reading"
+  | "fileError"
+  | "ready"
+  | "validating"
+  | "validated"
+  | "validationError"
+  | "importing"
+  | "complete"
+  | "completeWithWarnings"
+  | "importError";
 
 type ExportCommand = {
   pedidoInicial: number | string;
@@ -324,6 +336,7 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
   const [busy, setBusy] = React.useState<"parse" | "validate" | "import" | null>(null);
   const [validatedPayload, setValidatedPayload] = React.useState(false);
   const [fileSummary, setFileSummary] = React.useState<OrderImportFileSummary | null>(null);
+  const [progressStage, setProgressStage] = React.useState<ImportProgressStage>("idle");
 
   const canUse = typeof window !== "undefined" &&
     window.location.pathname === "/pedidos" &&
@@ -342,15 +355,18 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
     setFileSummary(null);
     setPayloadText("");
     setValidatedPayload(false);
+    setProgressStage("reading");
     try {
       const parsed = await parseOrderImportFile(file);
       setPayloadText(JSON.stringify(parsed.payload));
       setFileSummary(parsed.summary);
+      setProgressStage("ready");
     } catch (error: any) {
       setResult({
         erro: "ARQUIVO_INVALIDO",
         mensagem: error?.message || "Não foi possível ler o arquivo selecionado.",
       });
+      setProgressStage("fileError");
     } finally {
       setBusy(null);
       input.value = "";
@@ -364,16 +380,19 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
     } catch {
       setResult({ erro: "JSON_INVALIDO", mensagem: "Confira a sintaxe do JSON e tente novamente." });
       setValidatedPayload(false);
+      setProgressStage("fileError");
       return;
     }
     if (!payload || typeof payload !== "object" || !Array.isArray((payload as any).pedidos) || !(payload as any).pedidos.length) {
       setResult({ erro: "PEDIDOS_INVALIDOS", mensagem: "O JSON precisa conter uma lista não vazia em pedidos." });
       setValidatedPayload(false);
+      setProgressStage("fileError");
       return;
     }
 
     setBusy(validateOnly ? "validate" : "import");
     setResult(null);
+    setProgressStage(validateOnly ? "validating" : "importing");
     try {
       const token = await auth.currentUser?.getIdToken();
       if (!token) throw new Error("Sessão Firebase indisponível. Entre novamente no ApontaPRO.");
@@ -386,13 +405,64 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
       setResult(body);
       const passed = response.ok && Number(body?.resumo?.comErro || 0) === 0;
       setValidatedPayload(validateOnly && passed);
+      if (validateOnly) {
+        setProgressStage(passed ? "validated" : "validationError");
+      } else {
+        setProgressStage(response.ok
+          ? (Number(body?.resumo?.comErro || 0) === 0 ? "complete" : "completeWithWarnings")
+          : "importError");
+      }
     } catch (error: any) {
       setResult({ erro: "FALHA_NA_IMPORTACAO", mensagem: error?.message || "Não foi possível enviar o lote." });
       setValidatedPayload(false);
+      setProgressStage(validateOnly ? "validationError" : "importError");
     } finally {
       setBusy(null);
     }
   };
+
+  const completedProgressSteps = {
+    idle: 0,
+    reading: 0,
+    fileError: 0,
+    ready: 1,
+    validating: 1,
+    validated: 2,
+    validationError: 1,
+    importing: 2,
+    complete: 3,
+    completeWithWarnings: 3,
+    importError: 2,
+  }[progressStage];
+  const activeProgressStep = {
+    idle: -1,
+    reading: 0,
+    fileError: 0,
+    ready: 1,
+    validating: 1,
+    validated: 2,
+    validationError: 1,
+    importing: 2,
+    complete: -1,
+    completeWithWarnings: -1,
+    importError: 2,
+  }[progressStage];
+  const progressOrderCount = fileSummary?.orderCount;
+  const progressMessages: Record<ImportProgressStage, string> = {
+    idle: "",
+    reading: "Lendo e organizando o arquivo…",
+    fileError: "Não foi possível ler os dados. Confira o arquivo e tente novamente.",
+    ready: "Arquivo pronto. Próxima etapa: validação.",
+    validating: `Validando ${progressOrderCount ? `${progressOrderCount} pedidos` : "o lote"} no sistema…`,
+    validated: "Validação concluída. Confira o resultado antes do lançamento.",
+    validationError: "Validação concluída com pendências. Revise os dados e valide novamente.",
+    importing: `Lançando ${progressOrderCount ? `${progressOrderCount} pedidos` : "o lote"} no sistema…`,
+    complete: "Lançamento concluído.",
+    completeWithWarnings: "Lançamento concluído com pendências. Confira o resultado abaixo.",
+    importError: "O lançamento não foi concluído. Confira a resposta antes de tentar novamente.",
+  };
+  const isProgressActive = ["reading", "validating", "importing"].includes(progressStage);
+  const isProgressError = ["fileError", "validationError", "importError"].includes(progressStage);
 
   return (
     <>
@@ -427,13 +497,67 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
                   className="block w-full cursor-pointer rounded-lg border border-slate-300 bg-white text-xs text-slate-700 file:mr-3 file:cursor-pointer file:border-0 file:bg-indigo-700 file:px-4 file:py-2.5 file:text-xs file:font-bold file:text-white hover:file:bg-indigo-800 disabled:opacity-50"
                 />
                 <p className="mt-2 text-[11px] leading-4 text-slate-500">CSV ou planilha Excel até 10 MB. O arquivo é lido no navegador; os pedidos só são enviados após a validação.</p>
-                {busy === "parse" && <p role="status" className="mt-2 text-xs font-semibold text-indigo-700">Lendo e organizando o arquivo…</p>}
               </div>
               {fileSummary && (
                 <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-950">
                   <p className="font-bold">{fileSummary.filename}</p>
                   <p className="mt-1">{fileSummary.orderCount} pedidos · {fileSummary.itemCount} itens · {fileSummary.itemObservationCount} observações de item detectadas</p>
                   <p className="mt-2 break-words text-[11px] text-emerald-800">Pedidos: {fileSummary.orderCodes.join(", ")}</p>
+                </div>
+              )}
+              {progressStage !== "idle" && (
+                <div className="rounded-xl border border-slate-200 bg-white p-4" aria-live="polite">
+                  <div className="mb-2 flex items-center justify-between gap-3 text-xs">
+                    <span className={`font-bold ${isProgressError ? "text-rose-700" : "text-slate-700"}`}>
+                      Progresso do processamento
+                    </span>
+                    <span className="shrink-0 font-semibold text-slate-500">
+                      {completedProgressSteps}/3 etapas
+                    </span>
+                  </div>
+                  <p role="status" className={`mb-3 text-xs ${isProgressError ? "text-rose-700" : "text-slate-600"}`}>
+                    {progressMessages[progressStage]}
+                  </p>
+                  <div
+                    className="relative h-2 overflow-hidden rounded-full bg-slate-100"
+                    role="progressbar"
+                    aria-label="Progresso da validação e lançamento dos pedidos"
+                    aria-valuemin={0}
+                    aria-valuemax={3}
+                    aria-valuenow={completedProgressSteps}
+                    aria-valuetext={progressMessages[progressStage]}
+                  >
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${isProgressError ? "bg-rose-500" : "bg-indigo-600"}`}
+                      style={{ width: `${(completedProgressSteps / 3) * 100}%` }}
+                    />
+                    {isProgressActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0 w-1/6 animate-pulse rounded-full bg-indigo-300/90"
+                        style={{ left: `${(Math.min(activeProgressStep, 2) / 3) * 100}%` }}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-3 grid grid-cols-3 gap-2 text-[10px] font-bold">
+                    {["Arquivo", "Validação", "Lançamento"].map((label, index) => {
+                      const done = index < completedProgressSteps;
+                      const active = index === activeProgressStep;
+                      const color = done
+                        ? "text-emerald-700"
+                        : active && isProgressError
+                          ? "text-rose-700"
+                          : active
+                            ? "text-indigo-700"
+                            : "text-slate-400";
+                      return (
+                        <span key={label} className={`flex items-center gap-1 ${color}`}>
+                          <span aria-hidden="true">{done ? "✓" : index + 1}</span>
+                          {label}
+                        </span>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
               <details className="rounded-xl border border-slate-200 bg-white p-3">
@@ -443,7 +567,7 @@ function OrderApiImportPanel({ currentUser, db }: { currentUser: User; db: Datab
                   id="api-order-import-json"
                   aria-label="Payload JSON"
                   value={payloadText}
-                  onChange={(event) => { setPayloadText(event.target.value); setFileSummary(null); setResult(null); setValidatedPayload(false); }}
+                  onChange={(event) => { setPayloadText(event.target.value); setFileSummary(null); setResult(null); setValidatedPayload(false); setProgressStage("idle"); }}
                   placeholder='{"tenantId":"imperio","pedidos":[...]}'
                   className="min-h-36 w-full rounded-xl border border-slate-300 p-3 font-mono text-xs text-slate-800 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100"
                 />
