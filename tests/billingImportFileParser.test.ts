@@ -62,6 +62,51 @@ test("trata valor total como líquido e calcula desconto", () => {
   assert.equal(parsed.lines[0].discountPercent, 10);
 });
 
+function paddedRow(values: Record<number, string>, size = 70): string {
+  const cells = Array.from({ length: size }, () => "");
+  for (const [index, value] of Object.entries(values)) cells[Number(index)] = value;
+  return cells.join(";");
+}
+
+test("lê valores uma coluna antes do cabeçalho e ignora blocos de assistência", () => {
+  const shiftedHeader = paddedRow({
+    0: "Código",
+    7: "Descrição do Item",
+    43: "Quant",
+    49: "Vlr.Unit.",
+    58: "Vlr.Desc.",
+    62: "Vlr.Total",
+  });
+  const assistanceHeader = paddedRow({
+    0: "Código",
+    7: "Descrição do Item",
+    31: "Motivo",
+    45: "Quant",
+    51: "Vlr.Unit.",
+    59: "Vlr.Desc.",
+    63: "Vlr.Total",
+  });
+  const csv = [
+    "Carga:;4000;Entrega:;70393;Data Fatura:;01/12/2026",
+    "R.Social:;683 - KASA COMIGO ESTOFADOS LTDA",
+    "Doc.Origem:69428;Pedido",
+    shiftedHeader,
+    paddedRow({ 0: "X1", 7: "ITEM DE TESTE", 42: "2,0000", 48: "3,00", 57: "0,00", 61: "6,00" }),
+    "Carga:;4000;Entrega:;70394;Data Fatura:;01/12/2026",
+    "R.Social:;683 - KASA COMIGO ESTOFADOS LTDA",
+    "Doc.Origem:69429;Assistência",
+    assistanceHeader,
+    paddedRow({ 0: "A1", 7: "ITEM DE ASSISTÊNCIA", 30: "INDEFINIDO", 44: "2,0000" }),
+  ].join("\n");
+
+  const parsed = parseBillingImportCsvText(csv);
+  assert.equal(parsed.itemCount, 1);
+  assert.equal(parsed.lines[0].quantity, 2);
+  assert.equal(parsed.lines[0].unitPrice, 3);
+  assert.equal(parsed.lines[0].netAmount, 6);
+  assert.equal(parsed.ignoredAssistanceCount, 1);
+});
+
 test("recusa itens sem documento de origem", () => {
   const csv = [
     "Carga:;4000;Entrega:;70393;Nota:;;Data Fatura:;01/12/2026",
