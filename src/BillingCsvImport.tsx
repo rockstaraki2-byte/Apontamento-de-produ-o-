@@ -53,7 +53,7 @@ function stageLabel(stage: ImportStage): string {
   if (stage === "applying") return "Gravando os faturamentos no ApontaPRO.";
   if (stage === "complete") return "Faturamento concluído.";
   if (stage === "error") return "A etapa apresentou um erro. Corrija e tente novamente.";
-  return "Selecione um arquivo CSV de romaneio.";
+  return "Selecione um romaneio CSV ou Excel .xls do Tek-System.";
 }
 
 function buildManifest(
@@ -322,7 +322,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
     setGrowOrderToEvidence(false);
   };
 
-  const stageTexts = ["Ler CSV", "Conferir no sistema", "Faturar"];
+  const stageTexts = ["Ler arquivo", "Conferir no sistema", "Faturar"];
   const totals = lines.reduce((sum, line) => ({
     gross: sum.gross + Number(line.grossAmount || 0),
     discount: sum.discount + Number(line.discountAmount || 0),
@@ -354,7 +354,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
         className={buttonClassName || "bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-xs py-2.5 px-4 rounded-xl flex items-center gap-2 transition"}
       >
         <Upload size={15} />
-        Importar faturamento CSV
+        Importar romaneio
       </button>
 
       {isOpen && (
@@ -377,7 +377,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                   Importar faturamento por romaneio
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Selecione o CSV, confira os dados e revise os valores antes de lançar.
+                  Selecione um CSV ou Excel .xls do Tek-System, confira os dados e revise os valores antes de lançar.
                 </p>
               </div>
               <button
@@ -434,7 +434,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                   Arquivo de faturamento
                   <input
                     type="file"
-                    accept=".csv,text/csv"
+                    accept=".csv,.xls,text/csv,application/vnd.ms-excel,application/xml,text/xml"
                     disabled={Boolean(busy) || stage === "complete"}
                     onChange={handleFile}
                     className="block max-w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-50 file:px-4 file:py-2 file:text-sm file:font-bold file:text-indigo-800 hover:file:bg-indigo-100 disabled:opacity-50"
@@ -486,7 +486,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
                     <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-950">
                       {parsed.assistanceCount} linha(s) de assistência foram mantidas no lote.
                       {assistanceNeedsReviewCount > 0
-                        ? " " + assistanceNeedsReviewCount + " ainda estão sem valor no CSV: informe o preço ou confirme o lançamento sem cobrança."
+                        ? " " + assistanceNeedsReviewCount + " ainda estão sem valor: informe o preço ou confirme o lançamento sem cobrança."
                         : ""}
                     </div>
                   )}
@@ -684,7 +684,7 @@ export function FaturamentoCsvImport({ db, currentUser, buttonClassName }: { db:
 
             <footer className="px-5 md:px-7 py-4 border-t border-slate-200 bg-slate-50 flex flex-col md:flex-row gap-3 md:items-center md:justify-between">
               <div className="text-sm text-slate-600">
-                CSV até 10 MB e 200 itens. Confira os totais antes de confirmar.
+                CSV ou Excel .xls do Tek-System, até 10 MB e 200 itens. Confira os totais antes de confirmar.
               </div>
               <div className="flex flex-wrap justify-end gap-2">
                 <button
