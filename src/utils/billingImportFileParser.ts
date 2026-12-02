@@ -327,7 +327,70 @@ function updateBlockMetadata(block: InvoiceBlock, cells: unknown[]): void {
   if (!block.invoiceNumber) block.invoiceNumber = block.deliveryNumber || block.loadNumber;
 }
 
-function decodeCsv(buffer: ArrayBuffer): string {
+const SPREADSHEETML_NS = "urn:schemas-microsoft-com:office:spreadsheet";
+
+function spreadsheetAttribute(element: Element, name: string): string {
+  return element.getAttributeNS(SPREADSHEETML_NS, name) || element.getAttribute("ss:" + name) || "";
+}
+
+function parseSpreadsheetMlRows(text: string): string[][] {
+  if (typeof DOMParser === "undefined") {
+    throw new Error("A leitura da planilha .xls precisa ser feita no navegador do ApontaPRO.");
+  }
+
+  const xml = new DOMParser().parseFromString(text.replace(/^\uFEFF/, ""), "application/xml");
+  const parserError = xml.getElementsByTagName("parsererror")[0];
+  const workbook = xml.documentElement;
+  if (parserError || workbook.localName !== "Workbook" || workbook.namespaceURI !== SPREADSHEETML_NS) {
+    throw new Error("Este .xls não está no formato XML Spreadsheet exportado pelo Tek-System. Exporte novamente como Excel .xls.");
+  }
+
+  const worksheets = Array.from(workbook.getElementsByTagNameNS(SPREADSHEETML_NS, "Worksheet"));
+  if (worksheets.length === 0) {
+    throw new Error("A planilha .xls não contém abas de romaneio.");
+  }
+
+  const rows: string[][] = [];
+  for (const worksheet of worksheets) {
+    const table = Array.from(worksheet.getElementsByTagNameNS(SPREADSHEETML_NS, "Table"))[0];
+    if (!table) continue;
+
+    const worksheetRows = Array.from(table.getElementsByTagNameNS(SPREADSHEETML_NS, "Row"));
+    for (const worksheetRow of worksheetRows) {
+      const values: string[] = [];
+      let nextColumn = 0;
+      const cells = Array.from(worksheetRow.getElementsByTagNameNS(SPREADSHEETML_NS, "Cell"));
+      for (const cell of cells) {
+        const explicitIndex = spreadsheetAttribute(cell, "Index");
+        if (explicitIndex) {
+          const oneBasedIndex = Number(explicitIndex);
+          if (!Number.isInteger(oneBasedIndex) || oneBasedIndex < 1) {
+            throw new Error("A planilha .xls contém uma posição de célula inválida.");
+          }
+          nextColumn = oneBasedIndex - 1;
+        }
+
+        const data = Array.from(cell.getElementsByTagNameNS(SPREADSHEETML_NS, "Data"))[0];
+        if (data) values[nextColumn] = cleanCell(data.textContent);
+
+        const mergeAcrossValue = spreadsheetAttribute(cell, "MergeAcross");
+        const mergeAcross = mergeAcrossValue ? Number(mergeAcrossValue) : 0;
+        if (!Number.isInteger(mergeAcross) || mergeAcross < 0) {
+          throw new Error("A planilha .xls contém uma célula mesclada inválida.");
+        }
+        nextColumn += mergeAcross + 1;
+      }
+      if (values.some((value) => Boolean(cleanCell(value)))) rows.push(values);
+    }
+  }
+
+  if (rows.length === 0) {
+    throw new Error("Não encontrei linhas no relatório .xls.");
+  }
+  return rows;
+}
+
+function decodeText(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
@@ -338,8 +401,7 @@ function decodeCsv(buffer: ArrayBuffer): string {
   }
 }
 
-export function parseBillingImportCsvText(text: string, filename = "romaneio.csv"): ParsedBillingImportFile {
-  const rows = parseDelimitedRows(text);
+function parseBillingImportRows(rows: string[][], filename = "romaneio.csv"): ParsedBillingImportFile {
   const lines: BillingImportLine[] = [];
   let current: InvoiceBlock | null = null;
   let currentOrderCode = "";
@@ -480,7 +542,7 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
   }
 
   if (lines.length === 0) {
-    throw new Error("Não encontrei itens de faturamento. Use um romaneio CSV com Carga, Entrega, Data Fatura, Doc.Origem e os cabeçalhos dos itens.");
+    throw new Error("Não encontrei itens de faturamento. O romaneio precisa conter Carga, Entrega, Data Fatura, Doc.Origem e os cabeçalhos dos itens.");
   }
   if (lines.length > MAX_LINES) {
     throw new Error("O arquivo contém " + lines.length + " linhas de itens. O limite da rotina de faturamento é " + MAX_LINES + " por arquivo; divida o romaneio em lotes.");
@@ -507,10 +569,24 @@ export function parseBillingImportCsvText(text: string, filename = "romaneio.csv
   };
 }
 
+export function parseBillingImportCsvText(text: string, filename = "romaneio.csv"): ParsedBillingImportFile {
+  return parseBillingImportRows(parseDelimitedRows(text), filename);
+}
+
+export function parseBillingImportSpreadsheetMlText(text: string, filename = "romaneio.xls"): ParsedBillingImportFile {
+  return parseBillingImportRows(parseSpreadsheetMlRows(text), filename);
+}
+
 export async function parseBillingImportFile(file: File): Promise<ParsedBillingImportFile> {
   if (file.size > MAX_FILE_BYTES) throw new Error("O arquivo ultrapassa o limite de 10 MB.");
   const extension = cleanCell(file.name).split(".").pop()?.toLowerCase() || "";
-  if (extension !== "csv") throw new Error("Selecione um arquivo CSV de romaneio.");
   const buffer = await file.arrayBuffer();
-  return parseBillingImportCsvText(decodeCsv(buffer), file.name);
+
+  if (extension === "csv") {
+    return parseBillingImportCsvText(decodeText(buffer), file.name);
+  }
+  if (extension === "xls") {
+    return parseBillingImportSpreadsheetMlText(decodeText(buffer), file.name);
+  }
+  throw new Error("Selecione um romaneio CSV ou um Excel .xls exportado pelo Tek-System.");
 }
