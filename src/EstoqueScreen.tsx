@@ -17,6 +17,7 @@ import {
   FileText,
   FileSpreadsheet,
   Upload,
+  MapPin,
 } from "lucide-react";
 import { StockEntry, isSubTabAllowed } from "./types";
 import {
@@ -40,6 +41,7 @@ import {
 } from "./utils/stockInventoryCsv";
 import { compareSafeLocaleText } from "./utils/safeLocaleCompare";
 import { getItemUnit } from "./utils/unitUtils";
+import { getUnaddressedQuantity } from "./utils/stockLedger";
 import { StockAddressingTab } from "./StockAddressingTab";
 import {
   exceedsPlanningReservation,
@@ -63,6 +65,32 @@ export function EstoqueScreen({
   const epiHistory = React.useMemo(() => [...db.epiDistributions].sort((a, b) => b.date - a.date), [db.epiDistributions]);
   const uniformHistory = React.useMemo(() => [...db.uniformDistributions].sort((a, b) => b.date - a.date), [db.uniformDistributions]);
   const itemsById = React.useMemo(() => new Map(db.items.map((item) => [item.id, item])), [db.items]);
+  const stockLocationsById = React.useMemo(() => new Map(db.stockLocations.map((location) => [location.id, location] as const)), [db.stockLocations]);
+  const getStockAddressSummary = (entries: typeof db.stocks) => {
+    const addressed = new Map<string, { id: string; label: string; quantity: number }>();
+    let unknownAddressQuantity = 0;
+    let unaddressedQuantity = 0;
+    entries.forEach((entry) => {
+      unaddressedQuantity += getUnaddressedQuantity(entry);
+      Object.entries(entry.locationBalances || {}).forEach(([locationId, rawQuantity]) => {
+        const quantity = Number(rawQuantity) || 0;
+        if (quantity <= 0) return;
+        const location = stockLocationsById.get(locationId);
+        if (!location) {
+          unknownAddressQuantity += quantity;
+          return;
+        }
+        const current = addressed.get(locationId);
+        const label = `${location.warehouse} / Rua ${location.aisle} / Prat. ${location.shelf} / Pos. ${location.position}`;
+        addressed.set(locationId, { id: locationId, label, quantity: (current?.quantity || 0) + quantity });
+      });
+    });
+    return {
+      positions: [...addressed.values()].sort((a, b) => a.label.localeCompare(b.label, "pt-BR")),
+      unknownAddressQuantity,
+      unaddressedQuantity,
+    };
+  };
   const epiStocksByItem = React.useMemo(() => {
     const result = new Map<number, typeof db.stocks>();
     if (isImperio) db.stocks.forEach((stock) => {
@@ -1140,6 +1168,7 @@ export function EstoqueScreen({
     const totalQuantity = g.entries.reduce((sum, s) => sum + s.quantity, 0);
     const totalDeclaredPackages = g.entries.reduce((sum, s) => sum + (s.declaredPackages || 0), 0);
     const mUnit = g.entries.find((s) => s.measurementUnit)?.measurementUnit;
+    const addressSummary = getStockAddressSummary(g.entries);
 
     // Sum of all pending/active order quantities for this item
     const totalPendingInOrders = db.orders
@@ -1205,6 +1234,19 @@ export function EstoqueScreen({
             <span className="text-gray-500 text-xs mt-1 font-semibold block">
               {g.entries.length} variação(ões) em estoque
             </span>
+            {g.stage === "ACABADO" && <div className="mt-2 flex items-start gap-2 rounded-lg border border-indigo-100 bg-indigo-50/50 px-2.5 py-2 text-[11px]">
+              <MapPin size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-indigo-600" />
+              <div className="min-w-0">
+                <strong className="text-indigo-900">Endereços do item</strong>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {addressSummary.positions.slice(0, 3).map((position) => <span key={position.id} className="rounded bg-white px-1.5 py-0.5 text-slate-700">{position.label} · <strong>{position.quantity}</strong></span>)}
+                  {addressSummary.positions.length > 3 && <span className="px-1 py-0.5 text-indigo-700">+ {addressSummary.positions.length - 3} endereço(s)</span>}
+                  {addressSummary.unknownAddressQuantity > 0 && <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">Endereço não localizado · {addressSummary.unknownAddressQuantity}</span>}
+                  {addressSummary.unaddressedQuantity > 0 && <span className="rounded bg-white px-1.5 py-0.5 text-slate-500">Sem endereço · {addressSummary.unaddressedQuantity}</span>}
+                  {addressSummary.positions.length === 0 && addressSummary.unknownAddressQuantity === 0 && addressSummary.unaddressedQuantity === 0 && <span className="text-slate-500">Sem saldo neste grupo.</span>}
+                </div>
+              </div>
+            </div>}
             <div className="flex gap-1.5 flex-wrap mt-2 items-center">
               <span
                 className={`inline-block px-2 py-0.5 text-[10px] sm:text-xs font-semibold rounded ${g.stage === "INTERMEDIARIO" ? "bg-orange-100 text-orange-850" : "bg-emerald-100 text-emerald-850"}`}
@@ -2126,6 +2168,17 @@ export function EstoqueScreen({
                                   <span className="font-mono font-bold text-slate-700 text-xs block bg-white px-2 py-1 rounded border border-slate-200/60 w-max mb-1">
                                     🎨 {d.attributes}
                                   </span>
+                                  {selectedGroupItem.stage === "ACABADO" && (() => {
+                                    const addressSummary = getStockAddressSummary([d.entry]);
+                                    return <div className="mb-1 flex flex-wrap items-center gap-1 text-[10px] text-slate-600">
+                                      <MapPin size={12} aria-hidden="true" className="text-indigo-600" />
+                                      <strong className="text-indigo-900">Endereço:</strong>
+                                      {addressSummary.positions.map((position) => <span key={position.id} className="rounded bg-indigo-50 px-1.5 py-0.5">{position.label} · {position.quantity}</span>)}
+                                      {addressSummary.unknownAddressQuantity > 0 && <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">Endereço não localizado · {addressSummary.unknownAddressQuantity}</span>}
+                                      {addressSummary.unaddressedQuantity > 0 && <span className="rounded bg-slate-100 px-1.5 py-0.5">Sem endereço · {addressSummary.unaddressedQuantity}</span>}
+                                      {addressSummary.positions.length === 0 && addressSummary.unknownAddressQuantity === 0 && addressSummary.unaddressedQuantity === 0 && <span>Sem endereço atribuído.</span>}
+                                    </div>;
+                                  })()}
                                   <div className="flex gap-4 text-[11px] text-gray-500 font-medium">
                                     <span>
                                       Quantidade Física:{" "}

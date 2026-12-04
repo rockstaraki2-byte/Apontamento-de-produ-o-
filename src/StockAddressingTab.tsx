@@ -3,6 +3,7 @@ import { ArrowLeftRight, Boxes, MapPin, Plus, RotateCcw } from "lucide-react";
 import type { Item, StockEntry, StockLocation } from "./types";
 import { getAddressedQuantity, getUnaddressedQuantity } from "./utils/stockLedger";
 import { getItemUnit } from "./utils/unitUtils";
+import { SearchablePicker, type SearchablePickerOption } from "./components/SearchablePicker";
 import { useDatabase } from "./useDatabase";
 
 type Database = ReturnType<typeof useDatabase>;
@@ -43,6 +44,22 @@ export function StockAddressingTab({ db, currentUser }: { db: Database; currentU
   const selectedStock = stockOptions.find((stock) => stock.id === selectedStockId) || stockOptions[0] || (selectedItem ? defaultStockForItem(selectedItem) : undefined);
   const selectedItemName = selectedItem ? `${selectedItem.code} — ${selectedItem.name}` : "";
   const orderedLocations = useMemo(() => [...db.stockLocations].sort((a, b) => addressLabel(a).localeCompare(addressLabel(b), "pt-BR")), [db.stockLocations]);
+  const itemOptions = useMemo<SearchablePickerOption[]>(() => activeItems.map((item) => ({
+    value: String(item.id),
+    label: `${item.code} — ${item.name}${item.category === "MATERIA_PRIMA" ? " · Matéria-prima" : ""}`,
+    searchText: `${item.code} ${item.name} ${item.category || ""}`,
+  })), [activeItems]);
+  const stockPickerOptions = useMemo<SearchablePickerOption[]>(() => selectedItem && stockOptions.length === 0
+    ? [{ value: defaultStockForItem(selectedItem).id, label: "Nova posição padrão" }]
+    : stockOptions.map((stock) => ({
+        value: stock.id,
+        label: `${stock.color} / ${stock.size} / ${stock.variation} / ${stock.stage}`,
+      })), [selectedItem, stockOptions]);
+  const locationPickerOptions = useMemo<SearchablePickerOption[]>(() => orderedLocations.map((location) => ({
+    value: location.id,
+    label: addressLabel(location),
+    searchText: `${location.warehouse} ${location.aisle} ${location.shelf} ${location.position}`,
+  })), [orderedLocations]);
   const filteredLocations = useMemo(() => {
     const term = locationFilter.trim().toLocaleLowerCase("pt-BR");
     return term ? orderedLocations.filter((location) => addressLabel(location).toLocaleLowerCase("pt-BR").includes(term)) : orderedLocations;
@@ -155,23 +172,57 @@ export function StockAddressingTab({ db, currentUser }: { db: Database; currentU
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
         <div className="mb-3 flex items-center gap-2 text-slate-800"><ArrowLeftRight size={19} /><h3 className="font-bold">Entrada, transferência e saída</h3></div>
         <form onSubmit={handleOperation} className="grid grid-cols-1 gap-3 lg:grid-cols-6">
-          <select value={selectedItemId} onChange={(event) => { setSelectedItemId(event.target.value); setSelectedStockId(""); setMessage(""); clearOperationKey(); }} className="rounded-md border border-slate-300 px-3 py-2 text-sm lg:col-span-2">
-            <option value="">Selecione um item</option>
-            {activeItems.map((item) => <option key={item.id} value={item.id}>{item.code} — {item.name}{item.category === "MATERIA_PRIMA" ? " · Matéria-prima" : ""}</option>)}
-          </select>
-          <select value={selectedStock?.id || ""} onChange={(event) => { setSelectedStockId(event.target.value); clearOperationKey(); }} disabled={!selectedItem || stockOptions.length === 0} className="rounded-md border border-slate-300 px-3 py-2 text-sm lg:col-span-2">
-            {selectedItem && stockOptions.length === 0 && <option value={defaultStockForItem(selectedItem).id}>Nova posição padrão</option>}
-            {stockOptions.map((stock) => <option key={stock.id} value={stock.id}>{stock.color} / {stock.size} / {stock.variation} / {stock.stage}</option>)}
-          </select>
-          <select value={operationKind} onChange={(event) => { setOperationKind(event.target.value as typeof operationKind); clearOperationKey(); }} className="rounded-md border border-slate-300 px-3 py-2 text-sm">
-            <option value="ENTRADA">Entrada</option><option value="TRANSFERENCIA">Transferência</option><option value="SAIDA">Saída</option>
-          </select>
+          <SearchablePicker
+            value={selectedItemId}
+            options={itemOptions}
+            placeholder="Buscar item por código ou nome"
+            emptyMessage="Nenhum item encontrado."
+            onChange={(value) => { setSelectedItemId(value); setSelectedStockId(""); setMessage(""); clearOperationKey(); }}
+            className="lg:col-span-2"
+          />
+          <SearchablePicker
+            value={selectedStock?.id || ""}
+            options={stockPickerOptions}
+            placeholder={selectedItem ? "Buscar variação do item" : "Selecione um item primeiro"}
+            disabled={!selectedItem}
+            emptyMessage="Nenhuma variação encontrada."
+            onChange={(value) => { setSelectedStockId(value); clearOperationKey(); }}
+            className="lg:col-span-2"
+          />
+          <div role="group" aria-label="Tipo de movimentação" className="grid grid-cols-3 overflow-hidden rounded-md border border-slate-300 text-xs font-semibold">
+            {([
+              ["ENTRADA", "Entrada"],
+              ["TRANSFERENCIA", "Transferência"],
+              ["SAIDA", "Saída"],
+            ] as const).map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                aria-pressed={operationKind === kind}
+                onClick={() => { setOperationKind(kind); clearOperationKey(); }}
+                className={`px-2 py-2 transition ${operationKind === kind ? "bg-indigo-600 text-white" : "bg-white text-slate-700 hover:bg-slate-50"}`}
+              >{label}</button>
+            ))}
+          </div>
           <div className="flex items-center gap-2">
             <input type="number" min="0.000001" step="any" value={quantity} onChange={(event) => { setQuantity(event.target.value); clearOperationKey(); }} placeholder="Quantidade" className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm" />
             <span className="text-xs font-bold text-slate-500">{unit}</span>
           </div>
-          {(operationKind === "TRANSFERENCIA" || operationKind === "SAIDA") && <select value={sourceLocationId} onChange={(event) => { setSourceLocationId(event.target.value); clearOperationKey(); }} className="rounded-md border border-slate-300 px-3 py-2 text-sm lg:col-span-2"><option value="">{operationKind === "TRANSFERENCIA" ? "Saldo sem endereço" : "Qualquer posição"}</option>{orderedLocations.map((location) => <option key={location.id} value={location.id}>{addressLabel(location)}</option>)}</select>}
-          {(operationKind === "TRANSFERENCIA" || operationKind === "ENTRADA") && <select value={destinationLocationId} onChange={(event) => { setDestinationLocationId(event.target.value); clearOperationKey(); }} className="rounded-md border border-slate-300 px-3 py-2 text-sm lg:col-span-2"><option value="">Selecione o destino</option>{orderedLocations.map((location) => <option key={location.id} value={location.id}>{addressLabel(location)}</option>)}</select>}
+          {(operationKind === "TRANSFERENCIA" || operationKind === "SAIDA") && <SearchablePicker
+            value={sourceLocationId}
+            options={[{ value: "", label: operationKind === "TRANSFERENCIA" ? "Saldo sem endereço" : "Qualquer posição" }, ...locationPickerOptions]}
+            placeholder="Buscar endereço de origem"
+            onChange={(value) => { setSourceLocationId(value); clearOperationKey(); }}
+            className="lg:col-span-2"
+          />}
+          {(operationKind === "TRANSFERENCIA" || operationKind === "ENTRADA") && <SearchablePicker
+            value={destinationLocationId}
+            options={locationPickerOptions}
+            placeholder="Buscar endereço de destino"
+            emptyMessage="Nenhum endereço cadastrado. Cadastre-o acima."
+            onChange={(value) => { setDestinationLocationId(value); clearOperationKey(); }}
+            className="lg:col-span-2"
+          />}
           <button disabled={busy || !selectedItem || !selectedStock} className="flex items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50 lg:col-span-2">{busy ? "Salvando…" : "Registrar movimentação"}</button>
         </form>
         {message && <p role="status" className="mt-3 rounded-md bg-slate-50 px-3 py-2 text-sm text-slate-700">{message}</p>}
