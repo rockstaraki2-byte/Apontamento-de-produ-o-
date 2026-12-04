@@ -12,6 +12,7 @@ import type {
   ActiveTask,
   AppNotification,
   StockEntry,
+  StockLocation,
   StockMovement,
   NestTask,
   Customer,
@@ -88,7 +89,19 @@ import {
   getAvailableQuantityAfterPlanningReservations,
   planningReservationWarning,
 } from "./stockAvailability";
+import {
+  applyStockOperationToMemoryState,
+  buildStockOperationPlan,
+  createStockReversalOperation,
+  normalizeStockLocationCoordinate,
+  reconcileLocationBalancesAfterQuantityChange,
+  resolveStockForOrder,
+  stockLocationKey,
+  stockOperationFingerprint,
+  type StockOperation,
+} from "./utils/stockLedger";
 import { canManageExpedition } from "./expeditionAccess";
+import { getItemUnit } from "./utils/unitUtils";
 import {
   addPreventiveInterval,
   businessDateFromTimestamp,
@@ -177,18 +190,18 @@ const ALL_OPERATIONAL_LISTENER_COLLECTIONS = [
   "teksystemBillingRepresentativeMonthlyTotals", "agentReports", "priceHistories",
   "tornoEvents", "machineStops", "maintenanceOrders", "maintenanceWorkLogs", "maintenanceAssets", "preventiveMaintenancePlans",
   "performanceQuestions", "performanceReviews", "attendances", "laserQuotes", "tubularQuotes",
-  "sheetStocks", "sheetStockMovements", "prensaPendingProductions",
+  "sheetStocks", "sheetStockMovements", "prensaPendingProductions", "stockLocations",
 ] as const;
 
 const ROUTE_SCOPED_LISTENER_COLLECTIONS: Record<string, readonly string[]> = {
   "/": ["orders", "notifications", "sectors", "systemSettings"],
   "/admin": ALL_OPERATIONAL_LISTENER_COLLECTIONS,
   "/relatorios": ["items", "orders", "logs", "activePacks", "customers", "productionBatches", "productionAgendas", "productionSchedules", "cargas", "expeditionRoutes", "extraHours", "attendances", "priceHistories", "notifications", "sectors", "systemSettings"],
-  "/status": ["orders", "notifications", "sectors", "systemSettings"],
+  "/status": ["items", "orders", "stocks", "notifications", "sectors", "systemSettings"],
   "/itens": ["items", "attributes", "productFlows", "flows", "customers", "stocks", "priceHistories", "sectors", "systemSettings"],
-  "/pedidos": ["items", "orders", "customers", "activePacks", "productionBatches", "productionSchedules", "notifications", "sectors", "systemSettings"],
+  "/pedidos": ["items", "orders", "stocks", "customers", "activePacks", "productionBatches", "productionSchedules", "notifications", "sectors", "systemSettings"],
   "/nests": ["items", "orders", "activePacks", "nestTasks", "stocks", "sheetStocks", "notifications", "sectors", "systemSettings"],
-  "/estoque": ["items", "stocks", "stock_movements", "sheetStocks", "sheetStockMovements", "sectors", "systemSettings"],
+  "/estoque": ["items", "stocks", "stock_movements", "stockLocations", "sheetStocks", "sheetStockMovements", "sectors", "systemSettings"],
   "/estoque-epis": ["items", "stocks", "stock_movements", "employees", "epiDistributions", "uniforms", "uniformDistributions", "sectors", "systemSettings"],
   "/estoque-laser": ["items", "nestTasks", "stocks", "stock_movements", "sheetStocks", "sheetStockMovements", "sectors", "systemSettings"],
   "/estoque-chapas": ["items", "sheetStocks", "sheetStockMovements", "sectors", "systemSettings"],
@@ -707,6 +720,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [stocks, setStocks] = useState<StockEntry[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [stockLocations, setStockLocations] = useState<StockLocation[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [epiDistributions, setEpiDistributions] = useState<EpiDistribution[]>(
     [],
@@ -1039,6 +1053,10 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
       (snap) => setStocks(snap.docs.map((d) => d.data() as StockEntry)),
       (err) => handleSnapshotError("stocks", err),
     );
+    const unsubStockLocations = listenTenantCollection("stockLocations",
+      (snap) => setStockLocations(snap.docs.map((d) => d.data() as StockLocation)),
+      (err) => handleSnapshotError("stockLocations", err),
+    );
     const unsubMovements = listenTenantCollection("stock_movements",
       (snap) =>
         setStockMovements(snap.docs.map((d) => d.data() as StockMovement)),
@@ -1352,6 +1370,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
       unsubNestTasks,
       unsubNotifications,
       unsubStocks,
+      unsubStockLocations,
       unsubMovements,
       unsubEmployees,
       unsubEpiDistributions,
@@ -1406,6 +1425,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
       unsubNestTasks();
       unsubNotifications();
       unsubStocks();
+      unsubStockLocations();
       unsubMovements();
       unsubEmployees();
       unsubEpiDistributions();
@@ -1445,8 +1465,219 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
     routeSubscriptionSyncRef.current();
   }, [activePath]);
 
+  const addStockLocation = async (input: Omit<StockLocation, "id" | "tenantId" | "normalizedKey" | "createdAt">) => {
+    const tenantId = activeTenantId;
+    if (!tenantId || tenantId === "global") throw new Error("Selecione uma empresa para cadastrar o endereço.");
+    const coordinates = [input.warehouse, input.aisle, input.shelf, input.position].map((value) => String(value || "").trim().replace(/\s+/g, " "));
+    if (coordinates.some((value) => !value)) throw new Error("Preencha depósito, rua, prateleira e posição.");
+    if (coordinates.some((value) => value.length > 40)) throw new Error("Cada parte do endereço deve ter até 40 caracteres.");
+    const normalizedKey = JSON.stringify(coordinates.map(normalizeStockLocationCoordinate));
+    const id = stockLocationKey(tenantId, { warehouse: coordinates[0], aisle: coordinates[1], shelf: coordinates[2], position: coordinates[3] });
+    const location: StockLocation = {
+      id,
+      tenantId,
+      warehouse: coordinates[0],
+      aisle: coordinates[1],
+      shelf: coordinates[2],
+      position: coordinates[3],
+      normalizedKey,
+      createdAt: Date.now(),
+      createdBy: currentUser?.id,
+    };
+    if (isDemoMode) {
+      setStockLocations((previous) => previous.some((entry) => entry.id === id) ? previous : [...previous, location]);
+      return location;
+    }
+    const locationRef = doc(db, "stockLocations", id);
+    const matchingLocations = await getDocs(query(
+      collection(db, "stockLocations"),
+      where("tenantId", "==", tenantId),
+      where("normalizedKey", "==", normalizedKey),
+    ));
+    const existing = matchingLocations.docs.find((entry) => entry.id === id)?.data() as StockLocation | undefined;
+    if (existing && (existing.tenantId !== tenantId || existing.normalizedKey !== normalizedKey)) {
+      throw new Error("O identificador do endereço já está ocupado por outro cadastro.");
+    }
+    const savedLocation = existing || location;
+    if (!existing) await setDoc(locationRef, cleanUndefined(location));
+    setStockLocations((previous) => previous.some((entry) => entry.id === id) ? previous.map((entry) => entry.id === id ? savedLocation : entry) : [...previous, savedLocation]);
+    return savedLocation;
+  };
+
+  const applyStockOperation = async (operation: StockOperation) => {
+    if (!activeTenantId || activeTenantId === "global" || operation.tenantId !== activeTenantId) {
+      throw new Error("A empresa da movimentação não corresponde à empresa ativa.");
+    }
+    const tenantOperationPrefix = `${activeTenantId}~`;
+    const scopedOperation = operation.operationId.startsWith(tenantOperationPrefix)
+      ? operation
+      : { ...operation, operationId: `${tenantOperationPrefix}${operation.operationId}` };
+    const localItem = items.find((item) => Number(item.id) === Number(operation.stock.itemId));
+    if (localItem && getItemUnit(localItem).toLocaleUpperCase("pt-BR") !== String(operation.unit || "").trim().toLocaleUpperCase("pt-BR")) {
+      throw new Error(`A unidade informada (${operation.unit || "sem unidade"}) não corresponde à unidade do cadastro (${getItemUnit(localItem)}).`);
+    }
+    if (isDemoMode) {
+      const currentState = {
+        stocks: Object.fromEntries(stocks.map((stock) => [stock.id, stock])),
+        locations: Object.fromEntries(stockLocations.map((location) => [location.id, location])),
+        movements: Object.fromEntries(stockMovements.map((movement) => [movement.id, movement])),
+      };
+      const nextState = applyStockOperationToMemoryState(currentState, scopedOperation);
+      setStocks(Object.values(nextState.stocks));
+      setStockMovements(Object.values(nextState.movements));
+      if (scopedOperation.reversalOfId) {
+        const original = nextState.movements[scopedOperation.reversalOfId];
+        if (original) {
+          setStockMovements((previous) => previous.map((movement) => movement.id === original.id ? original : movement));
+        }
+      }
+      return nextState.movements[scopedOperation.operationId];
+    }
+
+    const fingerprint = stockOperationFingerprint(scopedOperation);
+    const stockRef = doc(db, "stocks", scopedOperation.stock.id);
+    const itemRef = doc(db, "items", String(scopedOperation.stock.itemId));
+    const operationRef = doc(db, "stock_movements", scopedOperation.operationId);
+    const sourceRef = scopedOperation.sourceLocationId ? doc(db, "stockLocations", scopedOperation.sourceLocationId) : null;
+    const destinationRef = scopedOperation.destinationLocationId ? doc(db, "stockLocations", scopedOperation.destinationLocationId) : null;
+    const restoreLocationRefs = (scopedOperation.restoreLocationAllocations || []).map((allocation) => [allocation.locationId, doc(db, "stockLocations", allocation.locationId)] as const);
+    const originalRef = scopedOperation.reversalOfId ? doc(db, "stock_movements", scopedOperation.reversalOfId) : null;
+
+    const committedPlan = await runTransaction(db, async (transaction) => {
+      const existingOperationSnapshot = await transaction.get(operationRef);
+      if (existingOperationSnapshot.exists()) {
+        const existing = existingOperationSnapshot.data() as StockMovement;
+        if (existing.tenantId === activeTenantId && existing.operationFingerprint === fingerprint) return null;
+        throw new Error("O identificador desta movimentação já foi usado com outros dados.");
+      }
+
+      const itemSnapshot = await transaction.get(itemRef);
+      const stockSnapshot = await transaction.get(stockRef);
+      const sourceSnapshot = sourceRef ? await transaction.get(sourceRef) : null;
+      const destinationSnapshot = destinationRef ? await transaction.get(destinationRef) : null;
+      const restoreLocationSnapshots = await Promise.all(restoreLocationRefs.map(([, reference]) => transaction.get(reference)));
+      const originalSnapshot = originalRef ? await transaction.get(originalRef) : null;
+      if (!itemSnapshot.exists() || (itemSnapshot.data() as Item).tenantId !== activeTenantId) {
+        throw new Error("O item não pertence à empresa ativa ou não está disponível.");
+      }
+      const storedItem = itemSnapshot.data() as Item;
+      if (getItemUnit(storedItem).toLocaleUpperCase("pt-BR") !== String(operation.unit || "").trim().toLocaleUpperCase("pt-BR")) {
+        throw new Error(`A unidade da operação (${operation.unit || "sem unidade"}) não corresponde ao cadastro (${getItemUnit(storedItem)}).`);
+      }
+      const currentStock = stockSnapshot.exists() ? stockSnapshot.data() as StockEntry : undefined;
+      if (currentStock && currentStock.tenantId !== activeTenantId) throw new Error("O saldo pertence a outra empresa.");
+      const locations: Record<string, StockLocation> = {};
+      if (sourceSnapshot?.exists()) locations[operation.sourceLocationId!] = sourceSnapshot.data() as StockLocation;
+      if (destinationSnapshot?.exists()) locations[operation.destinationLocationId!] = destinationSnapshot.data() as StockLocation;
+      restoreLocationSnapshots.forEach((snapshot, index) => {
+        if (snapshot.exists()) locations[restoreLocationRefs[index][0]] = snapshot.data() as StockLocation;
+      });
+      if (originalRef) {
+        if (!originalSnapshot?.exists()) throw new Error("A movimentação original não existe para estorno.");
+        const original = originalSnapshot.data() as StockMovement;
+        if (original.tenantId !== activeTenantId) throw new Error("A movimentação original pertence a outra empresa.");
+        if (original.reversedByOperationId) throw new Error("Esta movimentação já foi estornada.");
+      }
+      const plan = buildStockOperationPlan({ currentStock, operation: scopedOperation, locations });
+      transaction.set(stockRef, cleanUndefined({ ...plan.stock, tenantId: activeTenantId }));
+      for (const movement of plan.movements) {
+        transaction.set(doc(db, "stock_movements", movement.id), cleanUndefined({ ...movement, tenantId: activeTenantId }));
+      }
+      if (originalRef) transaction.update(originalRef, { reversedByOperationId: scopedOperation.operationId });
+      return plan;
+    });
+
+    if (!committedPlan) return undefined;
+    setStocks((previous) => {
+      const index = previous.findIndex((stock) => stock.id === committedPlan.stock.id);
+      return index < 0 ? [...previous, { ...committedPlan.stock, tenantId: activeTenantId }] : previous.map((stock, position) => position === index ? { ...committedPlan.stock, tenantId: activeTenantId } : stock);
+    });
+    setStockMovements((previous) => {
+      const next = [...previous];
+      for (const movement of committedPlan.movements) {
+        const index = next.findIndex((entry) => entry.id === movement.id);
+        const saved = { ...movement, tenantId: activeTenantId };
+        if (index < 0) next.unshift(saved);
+        else next[index] = saved;
+      }
+      if (scopedOperation.reversalOfId) {
+        const index = next.findIndex((entry) => entry.id === scopedOperation.reversalOfId);
+        if (index >= 0) next[index] = { ...next[index], reversedByOperationId: scopedOperation.operationId };
+      }
+      return next;
+    });
+    return committedPlan.movements[0];
+  };
+
+  const getStockOperationsForOrder = async (orderId: number) => {
+    const referenceId = `order:${orderId}`;
+    if (isDemoMode) return stockMovements.filter((movement) => movement.referenceId === referenceId);
+    const snapshot = await getDocs(query(
+      collection(db, "stock_movements"),
+      where("tenantId", "==", activeTenantId),
+      where("referenceId", "==", referenceId),
+    ));
+    return snapshot.docs.map((entry) => entry.data() as StockMovement)
+      .filter((movement) => movement.tenantId === activeTenantId);
+  };
+
+  const reverseStockOperation = async (operationId: string, loadedOriginal?: StockMovement) => {
+    const original = loadedOriginal || stockMovements.find((movement) => movement.operationId === operationId || movement.id === operationId);
+    if (!original) throw new Error("A movimentação não foi encontrada no histórico carregado.");
+    if (original.id !== (original.operationId || original.id)) throw new Error("Selecione a movimentação principal para estornar.");
+    const stock = stocks.find((entry) => entry.itemId === original.itemId && entry.color === original.color && entry.size === original.size && entry.variation === original.variation && (entry.stage || "ACABADO") === (original.stage || "ACABADO"));
+    if (!stock) throw new Error("O saldo do item não foi encontrado para o estorno.");
+    const reversal = createStockReversalOperation({
+      original,
+      operationId: `reversal_${operationId}`,
+      tenantId: activeTenantId,
+      stock,
+      timestamp: Date.now(),
+    });
+    return applyStockOperation(reversal);
+  };
+
+  const applyInvoicedStockExit = async (input: {
+    order: Pick<Order, "id" | "itemId" | "orderCode" | "color" | "size" | "variation" | "customerName">;
+    quantity: number;
+    operationId: string;
+    releaseSalesReservationQuantity?: number;
+    operatorName?: string;
+  }) => {
+    const { order, quantity, operationId, releaseSalesReservationQuantity = 0, operatorName } = input;
+    const resolved = resolveStockForOrder(filteredStocks, order, "ACABADO");
+    if (!resolved.stock) {
+      if (resolved.candidateCount > 0) {
+        throw new Error(resolved.ambiguous
+          ? "Há mais de um saldo compatível para este item. Confira as variações no estoque antes de faturar."
+          : "O item tem saldo cadastrado, mas cor, tamanho ou variação do pedido não correspondem. Confira o cadastro antes de faturar.");
+      }
+      return null;
+    }
+    const item = filteredItems.find((candidate) => Number(candidate.id) === Number(order.itemId));
+    await applyStockOperation({
+      operationId,
+      tenantId: activeTenantId,
+      kind: "SAIDA",
+      stock: resolved.stock,
+      quantity,
+      unit: getItemUnit(item, order),
+      consumesSalesReservation: true,
+      releaseSalesReservationQuantity,
+      timestamp: Date.now(),
+      operatorName,
+      description: `Saída por faturamento do Pedido ${order.orderCode} (Cliente: ${order.customerName})`,
+      referenceId: `order:${order.id}`,
+    });
+    return resolved.stock;
+  };
+
   const updateStocks = async (updatedStocks: StockEntry[]) => {
-    const changed = updatedStocks.filter((updated) => {
+    const normalizedUpdates = updatedStocks.map((updated) => {
+      const current = stocks.find((stock) => stock.id === updated.id);
+      return reconcileLocationBalancesAfterQuantityChange(current, updated);
+    });
+    const changed = normalizedUpdates.filter((updated) => {
       const current = stocks.find((s) => s.id === updated.id);
       if (!current) return true;
       return JSON.stringify(current) !== JSON.stringify(updated);
@@ -1467,10 +1698,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
         throw new Error(planningReservationWarning(current, currentQuantity - nextQuantity));
       }
     }
-    const changedWithTenant = changed.map((s) => ({
-      tenantId: activeTenantId,
-      ...s,
-    }));
+    const changedWithTenant = changed.map((s) => ({ ...s, tenantId: activeTenantId }));
 
     setStocks((prev) => {
       const copy = [...prev];
@@ -1494,7 +1722,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
     await runWrite("Cadastrar Item", async () => {
       await setDoc(
         doc(db, "items", id.toString()),
-        cleanUndefined({ ...item, id, tenantId: (item as any).tenantId || activeTenantId }),
+        cleanUndefined({ ...item, id, tenantId: activeTenantId }),
       );
     });
     return id;
@@ -1502,7 +1730,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
 
   const updateItem = async (updatedItem: Item) => {
     const current = items.find((i) => i.id === updatedItem.id);
-    const itemToSave = { ...updatedItem, tenantId: (updatedItem as any).tenantId || activeTenantId };
+    const itemToSave = { ...updatedItem, tenantId: activeTenantId };
     if (current && JSON.stringify(current) === JSON.stringify(itemToSave)) {
       return;
     }
@@ -2605,6 +2833,7 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
   );
   const filteredStocks = useMemo(() => stocks.filter((x) => matchesTenant(x.tenantId || (x as any).companyId)), [stocks, matchesTenant]);
   const filteredStockMovements = useMemo(() => stockMovements.filter((x) => matchesTenant(x.tenantId || (x as any).companyId)), [stockMovements, matchesTenant]);
+  const filteredStockLocations = useMemo(() => stockLocations.filter((x) => x.tenantId === activeTenantId), [stockLocations, activeTenantId]);
   const filteredEmployees = useMemo(() => employees.filter((x) => matchesTenant(x.tenantId || (x as any).companyId)), [employees, matchesTenant]);
   const filteredEpiDistributions = useMemo(() => epiDistributions.filter((x) => matchesTenant(x.tenantId || (x as any).companyId)), [epiDistributions, matchesTenant]);
   const filteredUniforms = useMemo(() => uniforms.filter((x) => matchesTenant(x.tenantId || (x as any).companyId)), [uniforms, matchesTenant]);
@@ -2881,6 +3110,12 @@ export function useDatabase(currentUser?: User | null, activePath = "/") {
     stocks: filteredStocks,
     updateStocks,
     stockMovements: filteredStockMovements,
+    stockLocations: filteredStockLocations,
+    getStockOperationsForOrder,
+    addStockLocation,
+    applyStockOperation,
+    applyInvoicedStockExit,
+    reverseStockOperation,
     addStockMovement,
     addPpeStockEntry: async (entry: {
       inventoryType: "EPI" | "UNIFORME";

@@ -22,6 +22,8 @@ before(async () => {
     await setDoc(doc(db, "orders", "imperio-1"), { tenantId: "imperio" });
     await setDoc(doc(db, "orders", "other-1"), { tenantId: "empresa-teste" });
     await setDoc(doc(db, "orders", "missing-tenant"), { status: "PENDENTE" });
+    await setDoc(doc(db, "items", "1"), { id: 1, tenantId: "imperio" });
+    await setDoc(doc(db, "items", "2"), { id: 2, tenantId: "empresa-teste" });
     await setDoc(doc(db, "maintenanceAssets", "imperio-compressor"), {
       id: "imperio-compressor", tenantId: "imperio", name: "Compressor 1", active: true,
     });
@@ -69,6 +71,16 @@ test("usuário Império só lê e grava documentos do próprio tenant", async ()
   await assertFails(getDoc(doc(db, "users", "gerencia")));
   await assertFails(getDoc(doc(db, "users", "raul")));
   await assertFails(setDoc(doc(db, "users", "gerencia"), { role: "ADMIN" }, { merge: true }));
+});
+
+test("transações de estoque podem verificar IDs novos sem revelar linhas de outra empresa", async () => {
+  const db = environment.authenticatedContext("operador", { tenantId: "imperio", role: "ESTOQUE" }).firestore();
+  await assertSucceeds(getDoc(doc(db, "stock_movements", "imperio~invoice~pedido-1")));
+  await assertFails(getDoc(doc(db, "stock_movements", "empresa-teste~invoice~pedido-1")));
+  await assertFails(getDoc(doc(db, "stock_movements", "movimento-legado-sem-tenant")));
+  await assertSucceeds(getDoc(doc(db, "stocks", "1|OUTROS|OUTROS|OUTROS|ACABADO")));
+  await assertFails(getDoc(doc(db, "stocks", "2|OUTROS|OUTROS|OUTROS|ACABADO")));
+  await assertFails(getDoc(doc(db, "stocks", "item-inexistente|OUTROS|OUTROS|OUTROS|ACABADO")));
 });
 
 test("lançamento de EPI cria e incrementa saldo sem ler um documento ausente", async () => {

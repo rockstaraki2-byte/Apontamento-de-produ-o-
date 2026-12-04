@@ -40,6 +40,7 @@ import {
 } from "./utils/stockInventoryCsv";
 import { compareSafeLocaleText } from "./utils/safeLocaleCompare";
 import { getItemUnit } from "./utils/unitUtils";
+import { StockAddressingTab } from "./StockAddressingTab";
 import {
   exceedsPlanningReservation,
   getAvailableQuantityAfterAllReservations,
@@ -72,7 +73,7 @@ export function EstoqueScreen({
     return result;
   }, [isImperio, db.stocks]);
   const [activeTab, setActiveTab] = useState<
-    "PRODUTOS" | "EPIS" | "COLABORADORES" | "UNIFORMES" | "RELATORIOS"
+    "PRODUTOS" | "ENDERECAMENTO" | "EPIS" | "COLABORADORES" | "UNIFORMES" | "RELATORIOS"
   >("PRODUTOS");
   React.useEffect(() => {
     if (location.state?.initialTab === "EPIS" || location.state?.initialTab === "UNIFORMES") {
@@ -85,6 +86,7 @@ export function EstoqueScreen({
     "RECENT_ENTRY" | "OLD_ENTRY" | "NAME_ASC" | "NAME_DESC" | "QTY_DESC"
   >("RECENT_ENTRY");
   const [limitTo20, setLimitTo20] = useState(true);
+  const [stockCategoryFilter, setStockCategoryFilter] = useState<"TODOS" | "MATERIA_PRIMA" | "SEM_CLASSIFICACAO">("TODOS");
 
   // Relatórios States
   const [relatorioStartDate, setRelatorioStartDate] = useState("");
@@ -735,6 +737,8 @@ export function EstoqueScreen({
     .filter((s) => {
       const item = itemsById.get(s.itemId);
       if (item?.type === "EPI") return false;
+      if (stockCategoryFilter === "MATERIA_PRIMA" && item?.category !== "MATERIA_PRIMA") return false;
+      if (stockCategoryFilter === "SEM_CLASSIFICACAO" && item?.category) return false;
 
       if (!debouncedSearchTerm) return true;
       const searchStr =
@@ -750,7 +754,7 @@ export function EstoqueScreen({
           s.variation === variation &&
           s.stage === stage),
     );
-  }, [isImperio, activeTab, db.stocks, itemsById, debouncedSearchTerm, itemId, color, size, variation, stage]);
+  }, [isImperio, activeTab, db.stocks, itemsById, debouncedSearchTerm, itemId, color, size, variation, stage, stockCategoryFilter]);
 
   const recentStockEntries = React.useMemo(() => {
     const result = new Map<number, number>();
@@ -831,7 +835,7 @@ export function EstoqueScreen({
           stage: "ACABADO",
           quantity: 0,
         };
-        return { stock, item, code: item.code, description: item.name, unit: item.unit || "un", reserved: 0, planningReserved: 0, available: 0 };
+        return { stock, item, code: item.code, description: item.name, unit: getItemUnit(item), reserved: 0, planningReserved: 0, available: 0 };
       });
 
     return [...recordedRows, ...zeroBalanceRows].sort((a, b) =>
@@ -848,9 +852,9 @@ export function EstoqueScreen({
     const headers = [
       "ID_ESTOQUE", "ID_ITEM", "CODIGO", "DESCRICAO", "COR", "TAMANHO",
       "VARIACAO", "ESTAGIO", "QUANTIDADE_ATUAL", "QUANTIDADE_CONTADA",
-      "RESERVADO", "RESERVADO_PLANEJAMENTO", "DISPONIVEL", "UNIDADE", "PACOTES_DECLARADOS",
+      "RESERVADO", "RESERVADO_PLANEJAMENTO", "DISPONIVEL", "UNIDADE", "PACOTES_DECLARADOS", "CATEGORIA",
     ];
-    const rows = inventoryReportRows.map(({ stock, code, description, unit, reserved, planningReserved, available }) => [
+    const rows = inventoryReportRows.map(({ stock, item, code, description, unit, reserved, planningReserved, available }) => [
       stock.id,
       stock.itemId,
       code,
@@ -866,6 +870,7 @@ export function EstoqueScreen({
       available,
       unit,
       stock.declaredPackages ?? "",
+      item?.category === "MATERIA_PRIMA" ? "Matéria-prima" : "",
     ]);
     const csv = ["sep=;", headers.map(escapeCsvCell).join(";"), ...rows.map((row) => row.map(escapeCsvCell).join(";"))].join("\r\n");
     const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
@@ -889,8 +894,8 @@ export function EstoqueScreen({
 
     autoTable(pdf, {
       startY: 24,
-      head: [["Código", "Descrição", "Cor", "Tamanho", "Variação", "Estágio", "Saldo", "Contagem", "Reservado", "Reserva produção", "Disponível", "Unid.", "Pacotes"]],
-      body: inventoryReportRows.map(({ stock, code, description, unit, reserved, planningReserved, available }) => [
+      head: [["Código", "Descrição", "Cor", "Tamanho", "Variação", "Estágio", "Saldo", "Contagem", "Reservado", "Reserva produção", "Disponível", "Unid.", "Pacotes", "Categoria"]],
+      body: inventoryReportRows.map(({ stock, item, code, description, unit, reserved, planningReserved, available }) => [
         code,
         description,
         stock.color || "—",
@@ -904,6 +909,7 @@ export function EstoqueScreen({
         available,
         unit,
         stock.declaredPackages ?? "—",
+        item?.category === "MATERIA_PRIMA" ? "Matéria-prima" : "—",
       ]),
       theme: "grid",
       styles: { font: "helvetica", fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
@@ -1194,6 +1200,7 @@ export function EstoqueScreen({
               <span className="text-[10px] sm:text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono shrink-0">
                 {item?.code || "-"}
               </span>
+              {item?.category === "MATERIA_PRIMA" && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Matéria-prima</span>}
             </span>
             <span className="text-gray-500 text-xs mt-1 font-semibold block">
               {g.entries.length} variação(ões) em estoque
@@ -1311,6 +1318,14 @@ export function EstoqueScreen({
                   Produtos
                 </button>
               )}
+              {isSubTabAllowed(db.activeTenant, "estoque:produtos") && (
+                <button
+                  onClick={() => setActiveTab("ENDERECAMENTO")}
+                  className={`px-3 py-1 text-xs font-bold rounded-md transition ${activeTab === "ENDERECAMENTO" ? "bg-emerald-600 text-white shadow-xs" : "text-gray-600 hover:text-gray-800"}`}
+                >
+                  Endereçamento WMS
+                </button>
+              )}
               {isSubTabAllowed(db.activeTenant, "estoque:epis") && (
                 <button
                   onClick={() => setActiveTab("EPIS")}
@@ -1341,6 +1356,9 @@ export function EstoqueScreen({
       />
 
       <ScrollContainer paddingSize="dense" className="space-y-4">
+        {activeTab === "ENDERECAMENTO" && isSubTabAllowed(db.activeTenant, "estoque:produtos") && (
+          <StockAddressingTab db={db} currentUser={currentUser} />
+        )}
         {activeTab === "PRODUTOS" && (
           <>
             {/* Top Action Header */}
@@ -1680,6 +1698,11 @@ export function EstoqueScreen({
                   className="w-full focus:outline-none text-sm bg-transparent text-gray-800"
                 />
               </div>
+              <select value={stockCategoryFilter} onChange={(event) => setStockCategoryFilter(event.target.value as typeof stockCategoryFilter)} aria-label="Filtrar categoria de estoque" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
+                <option value="TODOS">Todas as categorias</option>
+                <option value="MATERIA_PRIMA">Matéria-prima</option>
+                <option value="SEM_CLASSIFICACAO">Sem classificação</option>
+              </select>
 
               <div className="bg-white p-3 rounded-lg shadow-sm border border-gray-200 flex items-center gap-2 shrink-0">
                 <span className="text-xs font-bold text-gray-500 uppercase tracking-wider shrink-0">Ordenar por:</span>
