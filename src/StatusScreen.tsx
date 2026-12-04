@@ -9,6 +9,8 @@ import {
   exceedsPlanningReservation,
   planningReservationWarning,
 } from "./stockAvailability";
+import { resolveStockForOrder } from "./utils/stockLedger";
+import { getItemUnit } from "./utils/unitUtils";
 import {
   getCompleteTekSystemBillingMonth,
   getCompleteTekSystemRepresentativeBillingMonth,
@@ -211,6 +213,7 @@ export function StatusScreen({
     order: Order;
     quantity: number;
     itemName?: string;
+    unit?: string;
     source: "quick" | "status";
     newStatus?: OrderStatus;
   } | null>(null);
@@ -430,15 +433,22 @@ export function StatusScreen({
     }
   };
 
-  const handleQuickInvoice = (o: Order, qty: number) => {
-    const stockId = `${o.itemId}|${o.color}|${o.size}|${o.variation}|ACABADO`;
-    const existingStock = db.stocks.find((s) => s.id === stockId);
+  const handleQuickInvoice = async (o: Order, qty: number) => {
+    const resolved = resolveStockForOrder(db.stocks, o, "ACABADO");
+    const existingStock = resolved.stock;
+    if (!existingStock && resolved.candidateCount > 0) {
+      alert(resolved.ambiguous
+        ? "Há mais de um saldo compatível para este item. Confira as variações no estoque antes de faturar."
+        : "O item tem saldo cadastrado, mas cor, tamanho ou variação do pedido não correspondem. Confira o cadastro antes de faturar.");
+      return;
+    }
 
     if (existingStock && exceedsPlanningReservation(existingStock, qty)) {
       alert(planningReservationWarning(existingStock, qty));
       return;
     }
 
+    let reservationToRelease: Order | undefined;
     if (existingStock && (existingStock.reservedQuantity || 0) > 0) {
       const alternateReservedOrders = db.orders.filter(
         (ord) =>
@@ -463,35 +473,7 @@ export function StatusScreen({
 
         if (!confirmResult) return;
 
-        db.updateOrders([
-          {
-            ...primaryResOrder,
-            status: "PENDENTE",
-            packedQuantity: 0,
-          },
-        ]);
-
-        const nextReservedQty = Math.max(
-          0,
-          (existingStock.reservedQuantity || 0) - (primaryResOrder.totalQuantity || 0),
-        );
-        db.updateStocks([
-          {
-            ...existingStock,
-            reservedQuantity: nextReservedQty,
-          },
-        ]);
-
-        db.addLogs([
-          {
-            id: Date.now() + 5,
-            orderId: primaryResOrder.id,
-            operatorId: currentUser.id,
-            timestamp: Date.now(),
-            durationMillis: 0,
-            customProductName: `Reserva desfeita (estoque direcionado para pedido ${o.orderCode})`,
-          },
-        ]);
+        reservationToRelease = primaryResOrder;
       }
     }
 
@@ -500,6 +482,22 @@ export function StatusScreen({
     const newStatus = isNowFaturado
       ? ("FATURADO" as const)
       : (newInvoiced > 0 ? ("FATURADO_PARCIAL" as const) : (o.status || "PENDENTE"));
+
+    if (existingStock) {
+      const operationId = `invoice_${db.activeTenantId}_${o.id}_${newInvoiced}`;
+      try {
+        await db.applyInvoicedStockExit({
+          order: o,
+          quantity: qty,
+          operationId,
+          releaseSalesReservationQuantity: reservationToRelease?.totalQuantity || 0,
+          operatorName: currentUser.name,
+        });
+      } catch (error) {
+        alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
+        return;
+      }
+    }
 
     db.updateOrders([
       {
@@ -512,28 +510,16 @@ export function StatusScreen({
       },
     ]);
 
-    if (existingStock) {
-      const newStockQty = Math.max(0, existingStock.quantity - qty);
-      const newReservedQty = Math.max(0, (existingStock.reservedQuantity || 0) - qty);
-      db.updateStocks([
-        {
-          ...existingStock,
-          quantity: newStockQty,
-          reservedQuantity: newReservedQty,
-        },
-      ]);
-    }
-
-    if (db.addStockMovement) {
-      db.addStockMovement({
-        itemId: o.itemId,
-        color: o.color,
-        size: o.size,
-        variation: o.variation,
-        quantity: qty,
-        type: "SAIDA",
-        description: `Saída por faturamento do Pedido ${o.orderCode} (Cliente: ${o.customerName})`,
-      });
+    if (reservationToRelease) {
+      db.updateOrders([{ ...reservationToRelease, status: "PENDENTE", packedQuantity: 0 }]);
+      db.addLogs([{
+        id: Date.now() + 5,
+        orderId: reservationToRelease.id,
+        operatorId: currentUser.id,
+        timestamp: Date.now(),
+        durationMillis: 0,
+        customProductName: `Reserva desfeita (estoque direcionado para pedido ${o.orderCode})`,
+      }]);
     }
 
     db.addLogs([
@@ -736,7 +722,7 @@ export function StatusScreen({
     setIsUpdating(orderId);
 
     // Slight delay to allow smooth loading skeleton rendering and improve perceived fluidity
-    setTimeout(() => {
+    setTimeout(async () => {
       const orders = [...db.orders];
       const idx = orders.findIndex((o) => o.id === orderId);
       if (idx >= 0) {
@@ -750,35 +736,17 @@ export function StatusScreen({
           order.status !== "FATURADO" &&
           remainingToInvoice > 0
         ) {
-          const stockId = `${order.itemId}|${order.color}|${order.size}|${order.variation}|ACABADO`;
-          const currentStock = db.stocks.find((s) => s.id === stockId);
-
-          if (currentStock && exceedsPlanningReservation(currentStock, remainingToInvoice)) {
-            alert(planningReservationWarning(currentStock, remainingToInvoice));
+          try {
+            await db.applyInvoicedStockExit({
+              order,
+              quantity: remainingToInvoice,
+              operationId: `invoice_${db.activeTenantId}_${order.id}_${order.totalQuantity}`,
+              operatorName: currentUser.name,
+            });
+          } catch (error) {
+            alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
             setIsUpdating(null);
             return;
-          }
-
-          if (currentStock) {
-            const newStock = {
-              ...currentStock,
-              quantity: Math.max(0, currentStock.quantity - remainingToInvoice),
-              reservedQuantity: Math.max(
-                0,
-                (currentStock.reservedQuantity || 0) - remainingToInvoice,
-              ),
-            };
-            db.updateStocks([newStock]);
-
-            db.addStockMovement({
-              itemId: order.itemId,
-              color: order.color,
-              size: order.size,
-              variation: order.variation,
-              quantity: remainingToInvoice,
-              type: "SAIDA",
-              description: `Faturamento Pedido #${order.orderCode || order.id}`,
-            });
           }
         }
 
@@ -797,7 +765,7 @@ export function StatusScreen({
           isActive: newStatus !== "FATURADO",
           isUrgent: newStatus === "FATURADO" ? false : order.isUrgent,
         };
-        db.updateOrders([orders[idx]]);
+        await db.updateOrders([orders[idx]]);
 
         if (newStatus === "FATURADO" && order.status !== "FATURADO") {
           const rep = db.users.find((u) => 
@@ -1619,11 +1587,11 @@ export function StatusScreen({
                                   {o.color || "-"} | {o.size || "-"} | {o.variation || "-"}
                                 </span>
                                 <span className="text-[9px] text-indigo-600 font-bold font-sans mt-0.5">
-                                  Faturado: {o.invoicedQuantity || 0} / Total: {o.totalQuantity} (Pendente: {remaining})
+                                  Faturado: {o.invoicedQuantity || 0} / Total: {o.totalQuantity} (Pendente: {remaining}) {getItemUnit(itemObj, o)}
                                 </span>
                               </div>
                               <span className="text-[9px] bg-slate-150 px-1.5 py-0.5 rounded font-mono font-bold text-slate-600 self-start">
-                                Estoque: {physicalStock}
+                                Estoque: {physicalStock} {getItemUnit(itemObj, o)}
                               </span>
                             </div>
 
@@ -1631,6 +1599,7 @@ export function StatusScreen({
                               <div className="flex items-center gap-1.5 mt-1">
                                 <input
                                   type="number"
+                                  step="any"
                                   placeholder={`Max: ${limit}`}
                                   value={currentInput}
                                   onChange={(e) => {
@@ -1648,6 +1617,7 @@ export function StatusScreen({
                                       order: o,
                                       quantity: Number(currentInput),
                                       itemName: itemObj?.name,
+                                      unit: getItemUnit(itemObj, o),
                                       source: "quick"
                                     });
                                   }}
@@ -2066,6 +2036,7 @@ export function StatusScreen({
                                     order: o,
                                     quantity: qtyToInvoice,
                                     itemName: itemObj?.name,
+                                    unit: getItemUnit(itemObj, o),
                                     source: "status",
                                     newStatus: "FATURADO"
                                   });
@@ -2474,10 +2445,10 @@ _Mensagem do Sistema Império Jomarci_`;
               {/* Highlighted Total Pieces Badge */}
               <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-center flex flex-col items-center justify-center">
                 <span className="text-[10px] uppercase font-extrabold tracking-wider text-emerald-800">
-                  Total de Peças Selecionadas para Faturar
+                  Total Selecionado para Faturar
                 </span>
                 <span className="text-2xl font-black text-emerald-700 mt-0.5">
-                  {confirmInvoiceData.quantity} {confirmInvoiceData.quantity === 1 ? "Peça" : "Peças"}
+                  {confirmInvoiceData.quantity} {confirmInvoiceData.unit || getItemUnit(db.items.find((item) => item.id === confirmInvoiceData.order.itemId), confirmInvoiceData.order)}
                 </span>
               </div>
 
@@ -2505,7 +2476,7 @@ _Mensagem do Sistema Império Jomarci_`;
             </div>
 
             <p className="text-[11px] text-slate-600 bg-amber-50 border border-amber-200 p-2.5 rounded-lg leading-relaxed">
-              ⚠️ <strong>Atenção:</strong> O faturamento definitivo atualizará o status do pedido e dará baixa automática de <strong>{confirmInvoiceData.quantity} peças</strong> no estoque.
+              ⚠️ <strong>Atenção:</strong> O faturamento definitivo atualizará o status do pedido e dará baixa automática de <strong>{confirmInvoiceData.quantity} {confirmInvoiceData.unit || getItemUnit(db.items.find((item) => item.id === confirmInvoiceData.order.itemId), confirmInvoiceData.order)}</strong> no estoque.
             </p>
 
             <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">

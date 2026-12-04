@@ -147,6 +147,25 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Client stock transactions must read a deterministic operation document
+    // before creating it. Permit that empty read only for operation IDs whose
+    // first segment is the caller's tenant; existing foreign documents remain
+    // protected by the tenant check in the operational rule below.
+    match /stock_movements/{movementId} {
+      allow get: if isTenantUser()
+        && resource == null
+        && movementId.split("~")[0] == request.auth.token.tenantId;
+    }
+
+    // The first segment of a stock document ID is its item ID. Allow a
+    // transaction to check whether that tenant-owned item's stock row exists;
+    // existing rows still require the normal resource tenant match.
+    match /stocks/{stockId} {
+      allow get: if isTenantUser()
+        && resource == null
+        && get(/databases/$(database)/documents/items/$(stockId.split("[|]")[0])).data.tenantId == request.auth.token.tenantId;
+    }
+
     // Operational documents must carry the authenticated tenantId. The global
     // account deliberately has no access to operational collections.
     match /{collection}/{documentId} {
