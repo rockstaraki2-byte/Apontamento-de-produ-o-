@@ -13,6 +13,8 @@
     "test:rules": "tsx --test tests/firestoreRules.test.ts",
     "test:api-emulator": "tsx --test tests/tenantProvisioningApi.test.ts",
     "test:order-import": "tsx --test tests/orderImport.test.ts",
+    "test:order-import-files": "node --import tsx --test tests/orderImportFileParser.test.ts",
+    "test:billing-import-files": "node --import tsx --test tests/billingImportFileParser.test.ts",
     "test:teksystem-sync": "tsx --test tests/teksystemSync.test.ts",
     "test:teksystem-writer": "tsx --test tests/teksystemWriter.test.ts",
     "teksystem:writer:status": "tsx tools/teksystem-sync-agent.ts writer-status",
@@ -30,7 +32,9 @@
     "pdf-agent": "node tools/order-pdf-agent.mjs",
     "pdf-agent:setup": "node tools/order-pdf-agent.mjs --setup",
     "deploy:guard": "node scripts/guard-production-deploy.mjs",
-    "test:preventive": "tsx --test tests/maintenancePreventive.test.ts"
+    "test:preventive": "tsx --test tests/maintenancePreventive.test.ts",
+    "build:render": "node scripts/guard-production-deploy.mjs && node --max-old-space-size=1280 node_modules/vite/bin/vite.js build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=build/server.cjs",
+    "start:render": "node build/server.cjs"
   },
   "dependencies": {
     "@babel/parser": "^8.0.4",
@@ -64,7 +68,8 @@
     "react-router-dom": "^7.15.1",
     "recharts": "^3.8.1",
     "vite": "^6.2.3",
-    "vite-plugin-pwa": "^1.3.0"
+    "vite-plugin-pwa": "^1.3.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.2",

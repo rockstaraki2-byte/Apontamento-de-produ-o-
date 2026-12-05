@@ -17,6 +17,7 @@ import {
   FileText,
   FileSpreadsheet,
   Upload,
+  MapPin,
 } from "lucide-react";
 import { StockEntry, isSubTabAllowed } from "./types";
 import {
@@ -40,6 +41,8 @@ import {
 } from "./utils/stockInventoryCsv";
 import { compareSafeLocaleText } from "./utils/safeLocaleCompare";
 import { getItemUnit } from "./utils/unitUtils";
+import { getUnaddressedQuantity } from "./utils/stockLedger";
+import { StockAddressingTab } from "./StockAddressingTab";
 import {
   exceedsPlanningReservation,
   getAvailableQuantityAfterAllReservations,
@@ -62,6 +65,32 @@ export function EstoqueScreen({
   const epiHistory = React.useMemo(() => [...db.epiDistributions].sort((a, b) => b.date - a.date), [db.epiDistributions]);
   const uniformHistory = React.useMemo(() => [...db.uniformDistributions].sort((a, b) => b.date - a.date), [db.uniformDistributions]);
   const itemsById = React.useMemo(() => new Map(db.items.map((item) => [item.id, item])), [db.items]);
+  const stockLocationsById = React.useMemo(() => new Map(db.stockLocations.map((location) => [location.id, location] as const)), [db.stockLocations]);
+  const getStockAddressSummary = (entries: typeof db.stocks) => {
+    const addressed = new Map<string, { id: string; label: string; quantity: number }>();
+    let unknownAddressQuantity = 0;
+    let unaddressedQuantity = 0;
+    entries.forEach((entry) => {
+      unaddressedQuantity += getUnaddressedQuantity(entry);
+      Object.entries(entry.locationBalances || {}).forEach(([locationId, rawQuantity]) => {
+        const quantity = Number(rawQuantity) || 0;
+        if (quantity <= 0) return;
+        const location = stockLocationsById.get(locationId);
+        if (!location) {
+          unknownAddressQuantity += quantity;
+          return;
+        }
+        const current = addressed.get(locationId);
+        const label = `${location.warehouse} / Rua ${location.aisle} / Prat. ${location.shelf} / Pos. ${location.position}`;
+        addressed.set(locationId, { id: locationId, label, quantity: (current?.quantity || 0) + quantity });
+      });
+    });
+    return {
+      positions: [...addressed.values()].sort((a, b) => a.label.localeCompare(b.label, "pt-BR")),
+      unknownAddressQuantity,
+      unaddressedQuantity,
+    };
+  };
   const epiStocksByItem = React.useMemo(() => {
     const result = new Map<number, typeof db.stocks>();
     if (isImperio) db.stocks.forEach((stock) => {
@@ -72,7 +101,7 @@ export function EstoqueScreen({
     return result;
   }, [isImperio, db.stocks]);
   const [activeTab, setActiveTab] = useState<
-    "PRODUTOS" | "EPIS" | "COLABORADORES" | "UNIFORMES" | "RELATORIOS"
+    "PRODUTOS" | "ENDERECAMENTO" | "EPIS" | "COLABORADORES" | "UNIFORMES" | "RELATORIOS"
   >("PRODUTOS");
   React.useEffect(() => {
     if (location.state?.initialTab === "EPIS" || location.state?.initialTab === "UNIFORMES") {
@@ -85,6 +114,7 @@ export function EstoqueScreen({
     "RECENT_ENTRY" | "OLD_ENTRY" | "NAME_ASC" | "NAME_DESC" | "QTY_DESC"
   >("RECENT_ENTRY");
   const [limitTo20, setLimitTo20] = useState(true);
+  const [stockCategoryFilter, setStockCategoryFilter] = useState<"TODOS" | "MATERIA_PRIMA" | "SEM_CLASSIFICACAO">("TODOS");
 
   // Relatórios States
   const [relatorioStartDate, setRelatorioStartDate] = useState("");
@@ -735,6 +765,8 @@ export function EstoqueScreen({
     .filter((s) => {
       const item = itemsById.get(s.itemId);
       if (item?.type === "EPI") return false;
+      if (stockCategoryFilter === "MATERIA_PRIMA" && item?.category !== "MATERIA_PRIMA") return false;
+      if (stockCategoryFilter === "SEM_CLASSIFICACAO" && item?.category) return false;
 
       if (!debouncedSearchTerm) return true;
       const searchStr =
@@ -750,7 +782,7 @@ export function EstoqueScreen({
           s.variation === variation &&
           s.stage === stage),
     );
-  }, [isImperio, activeTab, db.stocks, itemsById, debouncedSearchTerm, itemId, color, size, variation, stage]);
+  }, [isImperio, activeTab, db.stocks, itemsById, debouncedSearchTerm, itemId, color, size, variation, stage, stockCategoryFilter]);
 
   const recentStockEntries = React.useMemo(() => {
     const result = new Map<number, number>();
@@ -831,7 +863,7 @@ export function EstoqueScreen({
           stage: "ACABADO",
           quantity: 0,
         };
-        return { stock, item, code: item.code, description: item.name, unit: item.unit || "un", reserved: 0, planningReserved: 0, available: 0 };
+        return { stock, item, code: item.code, description: item.name, unit: getItemUnit(item), reserved: 0, planningReserved: 0, available: 0 };
       });
 
     return [...recordedRows, ...zeroBalanceRows].sort((a, b) =>
@@ -848,9 +880,9 @@ export function EstoqueScreen({
     const headers = [
       "ID_ESTOQUE", "ID_ITEM", "CODIGO", "DESCRICAO", "COR", "TAMANHO",
       "VARIACAO", "ESTAGIO", "QUANTIDADE_ATUAL", "QUANTIDADE_CONTADA",
-      "RESERVADO", "RESERVADO_PLANEJAMENTO", "DISPONIVEL", "UNIDADE", "PACOTES_DECLARADOS",
+      "RESERVADO", "RESERVADO_PLANEJAMENTO", "DISPONIVEL", "UNIDADE", "PACOTES_DECLARADOS", "CATEGORIA",
     ];
-    const rows = inventoryReportRows.map(({ stock, code, description, unit, reserved, planningReserved, available }) => [
+    const rows = inventoryReportRows.map(({ stock, item, code, description, unit, reserved, planningReserved, available }) => [
       stock.id,
       stock.itemId,
       code,
@@ -866,6 +898,7 @@ export function EstoqueScreen({
       available,
       unit,
       stock.declaredPackages ?? "",
+      item?.category === "MATERIA_PRIMA" ? "Matéria-prima" : "",
     ]);
     const csv = ["sep=;", headers.map(escapeCsvCell).join(";"), ...rows.map((row) => row.map(escapeCsvCell).join(";"))].join("\r\n");
     const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
@@ -889,8 +922,8 @@ export function EstoqueScreen({
 
     autoTable(pdf, {
       startY: 24,
-      head: [["Código", "Descrição", "Cor", "Tamanho", "Variação", "Estágio", "Saldo", "Contagem", "Reservado", "Reserva produção", "Disponível", "Unid.", "Pacotes"]],
-      body: inventoryReportRows.map(({ stock, code, description, unit, reserved, planningReserved, available }) => [
+      head: [["Código", "Descrição", "Cor", "Tamanho", "Variação", "Estágio", "Saldo", "Contagem", "Reservado", "Reserva produção", "Disponível", "Unid.", "Pacotes", "Categoria"]],
+      body: inventoryReportRows.map(({ stock, item, code, description, unit, reserved, planningReserved, available }) => [
         code,
         description,
         stock.color || "—",
@@ -904,6 +937,7 @@ export function EstoqueScreen({
         available,
         unit,
         stock.declaredPackages ?? "—",
+        item?.category === "MATERIA_PRIMA" ? "Matéria-prima" : "—",
       ]),
       theme: "grid",
       styles: { font: "helvetica", fontSize: 7, cellPadding: 1.5, overflow: "linebreak" },
@@ -1072,7 +1106,7 @@ export function EstoqueScreen({
     const diff = numQuantity - prevQty;
 
     if (existing && diff < 0 && exceedsPlanningReservation(existing, -diff)) {
-      alert(planningReservationWarning(existing));
+      alert(planningReservationWarning(existing, -diff));
       return;
     }
 
@@ -1134,6 +1168,7 @@ export function EstoqueScreen({
     const totalQuantity = g.entries.reduce((sum, s) => sum + s.quantity, 0);
     const totalDeclaredPackages = g.entries.reduce((sum, s) => sum + (s.declaredPackages || 0), 0);
     const mUnit = g.entries.find((s) => s.measurementUnit)?.measurementUnit;
+    const addressSummary = getStockAddressSummary(g.entries);
 
     // Sum of all pending/active order quantities for this item
     const totalPendingInOrders = db.orders
@@ -1194,10 +1229,24 @@ export function EstoqueScreen({
               <span className="text-[10px] sm:text-xs bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-mono shrink-0">
                 {item?.code || "-"}
               </span>
+              {item?.category === "MATERIA_PRIMA" && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">Matéria-prima</span>}
             </span>
             <span className="text-gray-500 text-xs mt-1 font-semibold block">
               {g.entries.length} variação(ões) em estoque
             </span>
+            {g.stage === "ACABADO" && <div className="mt-2 flex items-start gap-2 rounded-lg border border-indigo-100 bg-indigo-50/50 px-2.5 py-2 text-[11px]">
+              <MapPin size={14} aria-hidden="true" className="mt-0.5 shrink-0 text-indigo-600" />
+              <div className="min-w-0">
+                <strong className="text-indigo-900">Endereços do item</strong>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {addressSummary.positions.slice(0, 3).map((position) => <span key={position.id} className="rounded bg-white px-1.5 py-0.5 text-slate-700">{position.label} · <strong>{position.quantity}</strong></span>)}
+                  {addressSummary.positions.length > 3 && <span className="px-1 py-0.5 text-indigo-700">+ {addressSummary.positions.length - 3} endereço(s)</span>}
+                  {addressSummary.unknownAddressQuantity > 0 && <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">Endereço não localizado · {addressSummary.unknownAddressQuantity}</span>}
+                  {addressSummary.unaddressedQuantity > 0 && <span className="rounded bg-white px-1.5 py-0.5 text-slate-500">Sem endereço · {addressSummary.unaddressedQuantity}</span>}
+                  {addressSummary.positions.length === 0 && addressSummary.unknownAddressQuantity === 0 && addressSummary.unaddressedQuantity === 0 && <span className="text-slate-500">Sem saldo neste grupo.</span>}
+                </div>
+              </div>
+            </div>}
             <div className="flex gap-1.5 flex-wrap mt-2 items-center">
               <span
                 className={`inline-block px-2 py-0.5 text-[10px] sm:text-xs font-semibold rounded ${g.stage === "INTERMEDIARIO" ? "bg-orange-100 text-orange-850" : "bg-emerald-100 text-emerald-850"}`}
@@ -1311,6 +1360,14 @@ export function EstoqueScreen({
                   Produtos
                 </button>
               )}
+              {isSubTabAllowed(db.activeTenant, "estoque:produtos") && (
+                <button
+                  onClick={() => setActiveTab("ENDERECAMENTO")}
+                  className={`px-3 py-1 text-xs font-bold rounded-md transition ${activeTab === "ENDERECAMENTO" ? "bg-emerald-600 text-white shadow-xs" : "text-gray-600 hover:text-gray-800"}`}
+                >
+                  Endereçamento WMS
+                </button>
+              )}
               {isSubTabAllowed(db.activeTenant, "estoque:epis") && (
                 <button
                   onClick={() => setActiveTab("EPIS")}
@@ -1341,6 +1398,9 @@ export function EstoqueScreen({
       />
 
       <ScrollContainer paddingSize="dense" className="space-y-4">
+        {activeTab === "ENDERECAMENTO" && isSubTabAllowed(db.activeTenant, "estoque:produtos") && (
+          <StockAddressingTab db={db} currentUser={currentUser} />
+        )}
         {activeTab === "PRODUTOS" && (
           <>
             {/* Top Action Header */}
@@ -1680,6 +1740,11 @@ export function EstoqueScreen({
                   className="w-full focus:outline-none text-sm bg-transparent text-gray-800"
                 />
               </div>
+              <select value={stockCategoryFilter} onChange={(event) => setStockCategoryFilter(event.target.value as typeof stockCategoryFilter)} aria-label="Filtrar categoria de estoque" className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
+                <option value="TODOS">Todas as categorias</option>
+                <option value="MATERIA_PRIMA">Matéria-prima</option>
+                <option value="SEM_CLASSIFICACAO">Sem classificação</option>
+              </select>
 
               <div className="bg-white p-3 rounded-lg shadow-sm border border-gray-200 flex items-center gap-2 shrink-0">
                 <span className="text-xs font-bold text-gray-500 uppercase tracking-wider shrink-0">Ordenar por:</span>
@@ -2103,6 +2168,17 @@ export function EstoqueScreen({
                                   <span className="font-mono font-bold text-slate-700 text-xs block bg-white px-2 py-1 rounded border border-slate-200/60 w-max mb-1">
                                     🎨 {d.attributes}
                                   </span>
+                                  {selectedGroupItem.stage === "ACABADO" && (() => {
+                                    const addressSummary = getStockAddressSummary([d.entry]);
+                                    return <div className="mb-1 flex flex-wrap items-center gap-1 text-[10px] text-slate-600">
+                                      <MapPin size={12} aria-hidden="true" className="text-indigo-600" />
+                                      <strong className="text-indigo-900">Endereço:</strong>
+                                      {addressSummary.positions.map((position) => <span key={position.id} className="rounded bg-indigo-50 px-1.5 py-0.5">{position.label} · {position.quantity}</span>)}
+                                      {addressSummary.unknownAddressQuantity > 0 && <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">Endereço não localizado · {addressSummary.unknownAddressQuantity}</span>}
+                                      {addressSummary.unaddressedQuantity > 0 && <span className="rounded bg-slate-100 px-1.5 py-0.5">Sem endereço · {addressSummary.unaddressedQuantity}</span>}
+                                      {addressSummary.positions.length === 0 && addressSummary.unknownAddressQuantity === 0 && addressSummary.unaddressedQuantity === 0 && <span>Sem endereço atribuído.</span>}
+                                    </div>;
+                                  })()}
                                   <div className="flex gap-4 text-[11px] text-gray-500 font-medium">
                                     <span>
                                       Quantidade Física:{" "}

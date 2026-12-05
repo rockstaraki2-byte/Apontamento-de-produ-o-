@@ -25,6 +25,7 @@ import { useDatabase } from "./useDatabase";
 import type { User, NestTask, ProductionLog } from "./types";
 import { normalizeString } from "./searchUtils";
 import { createProductImagePath, uploadImageDataUrlToStorage } from "./utils/firebaseImageStorage";
+import { getNestTaskGroupKeyMap, groupNestTasks } from "./utils/nestGrouping";
 
 async function uploadNestTaskImages<T extends {
   thumbnailBase64?: string;
@@ -65,7 +66,7 @@ export function UploadNestScreen({
 
   // States to link a nest or specific task to a production batch / PCP plan
   const [linkingTask, setLinkingTask] = useState<NestTask | null>(null);
-  const [linkingNestName, setLinkingNestName] = useState<string | null>(null);
+  const [linkingNestGroupKey, setLinkingNestGroupKey] = useState<string | null>(null);
 
   const [formPartName, setFormPartName] = useState("");
   const [formNestName, setFormNestName] = useState("");
@@ -816,8 +817,8 @@ export function UploadNestScreen({
     "PLANEJAMENTO" | "PENDENTES" | "PRODUCAO" | "CORTADOS"
   >("PLANEJAMENTO");
 
-  const toggleNest = (nestName: string) => {
-    setExpandedNests((prev) => ({ ...prev, [nestName]: !prev[nestName] }));
+  const toggleNest = (groupKey: string) => {
+    setExpandedNests((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
   };
 
   const canEditNesting = () => {
@@ -833,75 +834,59 @@ export function UploadNestScreen({
     );
   };
 
-  // Group by nest name
   const allTasks = db.nestTasks || [];
+  const nestGroupKeyByTaskId = getNestTaskGroupKeyMap(allTasks);
+  const groupTasksByNest = (tasks: NestTask[]) =>
+    groupNestTasks(tasks, nestGroupKeyByTaskId).reduce(
+      (groups, group) => {
+        groups[group.key] = group.tasks;
+        return groups;
+      },
+      {} as Record<string, NestTask[]>,
+    );
 
   const activeTaskIds = (db.activePacks || [])
     .filter((p) => p.type === "CORTE_LASER")
     .map((p: any) => p.taskId);
 
   // Planejamento = status === "PLANEJAMENTO"
-  const planejamentoGroup = allTasks
-    .filter((t) => t.status === "PLANEJAMENTO")
-    .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
-    .reduce(
-      (acc, t) => {
-        if (!acc[t.nestName]) acc[t.nestName] = [];
-        acc[t.nestName].push(t);
-        return acc;
-      },
-      {} as Record<string, NestTask[]>,
-    );
+  const planejamentoGroup = groupTasksByNest(
+    allTasks
+      .filter((t) => t.status === "PLANEJAMENTO")
+      .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)),
+  );
 
   // Pendentes = status === "PENDENTE" (liberado p/ corte)
-  const pendentesGroup = allTasks
-    .filter((t) => t.status === "PENDENTE" && !activeTaskIds.includes(t.id))
-    .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
-    .reduce(
-      (acc, t) => {
-        if (!acc[t.nestName]) acc[t.nestName] = [];
-        acc[t.nestName].push(t);
-        return acc;
-      },
-      {} as Record<string, NestTask[]>,
-    );
+  const pendentesGroup = groupTasksByNest(
+    allTasks
+      .filter((t) => t.status === "PENDENTE" && !activeTaskIds.includes(t.id))
+      .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)),
+  );
 
   // Em Produção = status === "EM_CORTE" ou ativo (e ainda não concluído)
-  const emProducaoGroup = allTasks
-    .filter(
+  const emProducaoGroup = groupTasksByNest(
+    allTasks
+      .filter(
       (t) =>
         (t.status === "EM_CORTE" || activeTaskIds.includes(t.id)) &&
         t.status !== "CORTADO" &&
         (t.cutQuantity || 0) < t.totalQuantity,
-    )
-    .sort((a, b) => (a.sequence || 0) - (b.sequence || 0))
-    .reduce(
-      (acc, t) => {
-        if (!acc[t.nestName]) acc[t.nestName] = [];
-        acc[t.nestName].push(t);
-        return acc;
-      },
-      {} as Record<string, NestTask[]>,
-    );
+      )
+      .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)),
+  );
 
   // Cortados = status === "CORTADO" ou quantidade cortada atingiu o total solicitado
-  const cortadosGroup = allTasks
-    .filter(
+  const cortadosGroup = groupTasksByNest(
+    allTasks
+      .filter(
       (t) => t.status === "CORTADO" || (t.cutQuantity || 0) >= t.totalQuantity,
-    )
-    .sort((a, b) => {
+      )
+      .sort((a, b) => {
       const timeA = a.completedAt || a.createdAt || 0;
       const timeB = b.completedAt || b.createdAt || 0;
       return timeB - timeA;
-    })
-    .reduce(
-      (acc, t) => {
-        if (!acc[t.nestName]) acc[t.nestName] = [];
-        acc[t.nestName].push(t);
-        return acc;
-      },
-      {} as Record<string, NestTask[]>,
-    );
+      }),
+  );
 
   const currentGroup =
     viewTab === "PLANEJAMENTO"
@@ -912,8 +897,8 @@ export function UploadNestScreen({
           ? emProducaoGroup
           : cortadosGroup;
 
-  const getNestQueueSequence = (nestName: string) => {
-    const tasks = pendentesGroup[nestName] || [];
+  const getNestQueueSequence = (groupKey: string) => {
+    const tasks = pendentesGroup[groupKey] || [];
     const explicitSequences = tasks
       .map((task) => task.queueSequence)
       .filter((sequence): sequence is number => typeof sequence === "number" && sequence > 0);
@@ -929,18 +914,18 @@ export function UploadNestScreen({
       : Number.MAX_SAFE_INTEGER;
   };
 
-  const pendingNestNames = Object.keys(pendentesGroup).sort(
+  const pendingNestKeys = Object.keys(pendentesGroup).sort(
     (a, b) => getNestQueueSequence(a) - getNestQueueSequence(b) || a.localeCompare(b),
   );
 
   const nextNestQueueSequence = () =>
-    pendingNestNames.reduce(
-      (maxSequence, nestName) => Math.max(maxSequence, getNestQueueSequence(nestName)),
+    pendingNestKeys.reduce(
+      (maxSequence, groupKey) => Math.max(maxSequence, getNestQueueSequence(groupKey)),
       0,
     ) + 1;
 
-  const isWholeNestPending = (nestName: string) => {
-    const nestTasks = allTasks.filter((task) => task.nestName === nestName);
+  const isWholeNestPending = (groupKey: string) => {
+    const nestTasks = allTasks.filter((task) => nestGroupKeyByTaskId.get(task.id) === groupKey);
     return (
       nestTasks.length > 0 &&
       nestTasks.every(
@@ -952,22 +937,22 @@ export function UploadNestScreen({
     );
   };
 
-  const moveNestInQueue = async (nestName: string, direction: -1 | 1) => {
-    if (!isWholeNestPending(nestName)) {
+  const moveNestInQueue = async (groupKey: string, direction: -1 | 1) => {
+    if (!isWholeNestPending(groupKey)) {
       alert("A sequência só pode ser alterada antes de iniciar o corte do Nest.");
       return;
     }
-    const currentIndex = pendingNestNames.indexOf(nestName);
+    const currentIndex = pendingNestKeys.indexOf(groupKey);
     const targetIndex = currentIndex + direction;
-    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= pendingNestNames.length) return;
+    if (currentIndex < 0 || targetIndex < 0 || targetIndex >= pendingNestKeys.length) return;
 
-    const reorderedNames = [...pendingNestNames];
-    [reorderedNames[currentIndex], reorderedNames[targetIndex]] = [
-      reorderedNames[targetIndex],
-      reorderedNames[currentIndex],
+    const reorderedKeys = [...pendingNestKeys];
+    [reorderedKeys[currentIndex], reorderedKeys[targetIndex]] = [
+      reorderedKeys[targetIndex],
+      reorderedKeys[currentIndex],
     ];
-    const updatedTasks = reorderedNames.flatMap((name, index) =>
-      (pendentesGroup[name] || []).map((task) => ({
+    const updatedTasks = reorderedKeys.flatMap((key, index) =>
+      (pendentesGroup[key] || []).map((task) => ({
         ...task,
         queueSequence: index + 1,
       })),
@@ -981,14 +966,15 @@ export function UploadNestScreen({
     }
   };
 
-  const returnNestToPlanning = async (nestName: string) => {
-    if (!isWholeNestPending(nestName)) {
+  const returnNestToPlanning = async (groupKey: string) => {
+    if (!isWholeNestPending(groupKey)) {
       alert("Só é possível devolver ao planejamento um Nest que ainda não teve o corte iniciado.");
       return;
     }
+    const nestName = (pendentesGroup[groupKey] || [])[0]?.nestName || "";
     if (!confirm(`Devolver o Nest "${nestName}" ao planejamento?`)) return;
 
-    const nestTasks = allTasks.filter((task) => task.nestName === nestName);
+    const nestTasks = allTasks.filter((task) => nestGroupKeyByTaskId.get(task.id) === groupKey);
     try {
       await db.updateNestTasks(
         nestTasks.map((task) => ({
@@ -1012,7 +998,7 @@ export function UploadNestScreen({
     }
   };
 
-  const orderedNestNames = Object.keys(currentGroup).sort((a, b) => {
+  const orderedNestKeys = Object.keys(currentGroup).sort((a, b) => {
     if (viewTab === "PENDENTES") {
       return getNestQueueSequence(a) - getNestQueueSequence(b) || a.localeCompare(b);
     }
@@ -1021,8 +1007,17 @@ export function UploadNestScreen({
       const maxTimeB = Math.max(...currentGroup[b].map((task) => task.completedAt || task.createdAt || 0));
       return maxTimeB - maxTimeA;
     }
-    return b.localeCompare(a);
+    const nameA = currentGroup[a][0]?.nestName || "";
+    const nameB = currentGroup[b][0]?.nestName || "";
+    const nameOrder = nameB.localeCompare(nameA);
+    if (nameOrder !== 0) return nameOrder;
+    const createdAtA = Math.min(...currentGroup[a].map((task) => task.createdAt || 0));
+    const createdAtB = Math.min(...currentGroup[b].map((task) => task.createdAt || 0));
+    return createdAtB - createdAtA;
   });
+  const linkingNestTasks = linkingNestGroupKey
+    ? allTasks.filter((task) => nestGroupKeyByTaskId.get(task.id) === linkingNestGroupKey)
+    : [];
 
   return (
     <div className="p-4 flex flex-col h-full bg-slate-50 relative">
@@ -1190,21 +1185,22 @@ export function UploadNestScreen({
           </p>
         ) : (
           <div className="flex flex-col gap-4">
-            {orderedNestNames.map((nestName) => {
-                const items = currentGroup[nestName];
-                const isExpanded = expandedNests[nestName];
-                const queuePosition = pendingNestNames.indexOf(nestName);
-                const nestCanBeReordered = viewTab === "PENDENTES" && isWholeNestPending(nestName);
+            {orderedNestKeys.map((groupKey) => {
+                const items = currentGroup[groupKey];
+                const nestName = items[0]?.nestName || "Peças Avulsas";
+                const isExpanded = expandedNests[groupKey];
+                const queuePosition = pendingNestKeys.indexOf(groupKey);
+                const nestCanBeReordered = viewTab === "PENDENTES" && isWholeNestPending(groupKey);
 
                 return (
                   <div
-                    key={nestName}
+                    key={groupKey}
                     className="bg-white border text-left border-gray-200 rounded-lg shadow-sm overflow-hidden"
                   >
                     <div className="p-4 bg-indigo-50 flex flex-col sm:flex-row justify-between items-start sm:items-center">
                       <div
                         className="cursor-pointer select-none flex-1"
-                        onClick={() => toggleNest(nestName)}
+                        onClick={() => toggleNest(groupKey)}
                       >
                         <h4 className="font-bold text-indigo-900 flex items-center gap-2 flex-wrap">
                           {nestName}
@@ -1261,6 +1257,13 @@ export function UploadNestScreen({
                               : viewTab === "PRODUCAO"
                                 ? "· Em corte"
                                 : "· Cortados"}
+                          {viewTab === "CORTADOS" && (
+                            <span className="ml-1 text-indigo-500">
+                              · Finalizado em {new Date(
+                                Math.max(...items.map((task) => task.completedAt || task.createdAt || 0)),
+                              ).toLocaleString("pt-BR")}
+                            </span>
+                          )}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 sm:gap-3 mt-2 sm:mt-0">
@@ -1272,7 +1275,7 @@ export function UploadNestScreen({
                             <button
                               onClick={(event) => {
                                 event.stopPropagation();
-                                void moveNestInQueue(nestName, -1);
+                                void moveNestInQueue(groupKey, -1);
                               }}
                               disabled={!nestCanBeReordered || queuePosition <= 0}
                               className="border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed text-[10px] font-bold px-2 py-1 rounded-lg"
@@ -1284,9 +1287,9 @@ export function UploadNestScreen({
                             <button
                               onClick={(event) => {
                                 event.stopPropagation();
-                                void moveNestInQueue(nestName, 1);
+                                void moveNestInQueue(groupKey, 1);
                               }}
-                              disabled={!nestCanBeReordered || queuePosition < 0 || queuePosition >= pendingNestNames.length - 1}
+                              disabled={!nestCanBeReordered || queuePosition < 0 || queuePosition >= pendingNestKeys.length - 1}
                               className="border border-indigo-200 text-indigo-700 hover:bg-indigo-50 disabled:opacity-40 disabled:cursor-not-allowed text-[10px] font-bold px-2 py-1 rounded-lg"
                               title="Colocar este Nest depois na sequência de corte"
                               aria-label={`Rebaixar Nest ${nestName}`}
@@ -1296,7 +1299,7 @@ export function UploadNestScreen({
                             <button
                               onClick={(event) => {
                                 event.stopPropagation();
-                                void returnNestToPlanning(nestName);
+                                void returnNestToPlanning(groupKey);
                               }}
                               disabled={!nestCanBeReordered}
                               className="border border-amber-200 text-amber-800 hover:bg-amber-50 disabled:opacity-40 disabled:cursor-not-allowed text-[10px] font-bold px-2 py-1 rounded-lg"
@@ -1371,10 +1374,9 @@ export function UploadNestScreen({
                                   newName.trim() !== "" &&
                                   newName.trim() !== nestName
                                 ) {
-                                  const updated = items.map((t) => ({
-                                    ...t,
-                                    nestName: newName.trim(),
-                                  }));
+                                  const updated = allTasks
+                                    .filter((task) => nestGroupKeyByTaskId.get(task.id) === groupKey)
+                                    .map((task) => ({ ...task, nestName: newName.trim() }));
                                   db.updateNestTasks(updated);
                                   alert(
                                     `Nesting renomeado para "${newName.trim()}" com sucesso.`,
@@ -1388,7 +1390,7 @@ export function UploadNestScreen({
                              <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setLinkingNestName(nestName);
+                                setLinkingNestGroupKey(groupKey);
                               }}
                               className="text-indigo-600 hover:text-indigo-800 font-semibold text-xs transition mr-3 inline-block cursor-pointer flex items-center gap-1"
                             >
@@ -1397,7 +1399,10 @@ export function UploadNestScreen({
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleDeleteNest(nestName, items);
+                                handleDeleteNest(
+                                  nestName,
+                                  allTasks.filter((task) => nestGroupKeyByTaskId.get(task.id) === groupKey),
+                                );
                               }}
                               className="text-red-500 hover:text-red-700 font-semibold text-xs transition inline-block cursor-pointer"
                             >
@@ -1407,7 +1412,7 @@ export function UploadNestScreen({
                         )}
                         <span
                           className="text-indigo-500 font-bold text-xl cursor-pointer"
-                          onClick={() => toggleNest(nestName)}
+                          onClick={() => toggleNest(groupKey)}
                         >
                           {isExpanded ? "−" : "+"}
                         </span>
@@ -2283,7 +2288,7 @@ export function UploadNestScreen({
       )}
 
       {/* Linking Task or Nest to Batch / PCP Plan / Laser Quote Modal */}
-      {(linkingTask || linkingNestName) && (
+      {(linkingTask || linkingNestGroupKey) && (
         <div className="fixed inset-0 bg-black/60 z-[250] flex items-center justify-center p-4 backdrop-blur-xs">
           <div className="bg-white rounded-2xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 flex flex-col gap-4 animate-in zoom-in-95 duration-150">
             <div className="flex justify-between items-center border-b pb-3">
@@ -2294,7 +2299,7 @@ export function UploadNestScreen({
               <button
                 onClick={() => {
                   setLinkingTask(null);
-                  setLinkingNestName(null);
+                  setLinkingNestGroupKey(null);
                 }}
                 className="text-gray-400 hover:text-gray-600 transition cursor-pointer"
               >
@@ -2310,7 +2315,7 @@ export function UploadNestScreen({
                   </>
                 ) : (
                   <>
-                    Vincular todos os cortes do Nesting <strong className="text-indigo-900">{linkingNestName}</strong> a um lote, plano PCP e/ou orçamento de corte a laser.
+                    Vincular todos os cortes do Nesting <strong className="text-indigo-900">{linkingNestTasks[0]?.nestName}</strong> a um lote, plano PCP e/ou orçamento de corte a laser.
                   </>
                 )}
               </p>
@@ -2323,7 +2328,7 @@ export function UploadNestScreen({
                 </label>
                 <select
                   className="w-full border border-slate-200 rounded-xl p-2.5 text-xs bg-slate-50 text-slate-800 focus:outline-none focus:border-indigo-500 font-medium font-mono"
-                  defaultValue={linkingTask?.batchId || (linkingNestName ? (db.nestTasks.find(t => t.nestName === linkingNestName && t.batchId)?.batchId || "") : "")}
+                  defaultValue={linkingTask?.batchId || (linkingNestGroupKey ? (linkingNestTasks.find((task) => task.batchId)?.batchId || "") : "")}
                   id="select-batch-link"
                 >
                   <option value="">-- Nenhum Lote Selecionado --</option>
@@ -2347,7 +2352,7 @@ export function UploadNestScreen({
                 </label>
                 <select
                   className="w-full border border-slate-200 rounded-xl p-2.5 text-xs bg-slate-50 text-slate-800 focus:outline-none focus:border-cyan-500 font-medium"
-                  defaultValue={linkingTask?.laserQuoteId || (linkingNestName ? (db.nestTasks.find(t => t.nestName === linkingNestName && t.laserQuoteId)?.laserQuoteId || "") : "")}
+                  defaultValue={linkingTask?.laserQuoteId || (linkingNestGroupKey ? (linkingNestTasks.find((task) => task.laserQuoteId)?.laserQuoteId || "") : "")}
                   id="select-laser-quote-link"
                 >
                   <option value="">-- Nenhum Orçamento Selecionado --</option>
@@ -2371,7 +2376,7 @@ export function UploadNestScreen({
                 </label>
                 <select
                   className="w-full border border-slate-200 rounded-xl p-2.5 text-xs bg-slate-50 text-slate-800 focus:outline-none focus:border-indigo-500 font-medium font-mono"
-                  defaultValue={linkingTask?.coilPlanId || (linkingNestName ? (db.nestTasks.find(t => t.nestName === linkingNestName && t.coilPlanId)?.coilPlanId || "") : "")}
+                  defaultValue={linkingTask?.coilPlanId || (linkingNestGroupKey ? (linkingNestTasks.find((task) => task.coilPlanId)?.coilPlanId || "") : "")}
                   id="select-plan-link"
                 >
                   <option value="">-- Nenhum Plano Selecionado --</option>
@@ -2398,10 +2403,8 @@ export function UploadNestScreen({
                         coilPlanId: null,
                         laserQuoteId: null
                       }]);
-                    } else if (linkingNestName) {
-                      const updated = (db.nestTasks || [])
-                        .filter(t => t.nestName === linkingNestName)
-                        .map(t => ({
+                    } else if (linkingNestGroupKey) {
+                      const updated = linkingNestTasks.map((t) => ({
                           ...t,
                           batchId: null,
                           coilPlanId: null,
@@ -2410,7 +2413,7 @@ export function UploadNestScreen({
                       db.updateNestTasks(updated);
                     }
                     setLinkingTask(null);
-                    setLinkingNestName(null);
+                    setLinkingNestGroupKey(null);
                     alert("Vínculo removido com sucesso!");
                   }
                 }}
@@ -2424,7 +2427,7 @@ export function UploadNestScreen({
                   type="button"
                   onClick={() => {
                     setLinkingTask(null);
-                    setLinkingNestName(null);
+                    setLinkingNestGroupKey(null);
                   }}
                   className="px-4 py-2 text-xs font-bold text-slate-500 bg-slate-100 hover:bg-slate-200 rounded-xl transition cursor-pointer"
                 >
@@ -2447,10 +2450,8 @@ export function UploadNestScreen({
                         coilPlanId: planVal,
                         laserQuoteId: quoteVal
                       }]);
-                    } else if (linkingNestName) {
-                      const updated = (db.nestTasks || [])
-                        .filter(t => t.nestName === linkingNestName)
-                        .map(t => ({
+                    } else if (linkingNestGroupKey) {
+                      const updated = linkingNestTasks.map((t) => ({
                           ...t,
                           batchId: batchVal,
                           coilPlanId: planVal,
@@ -2460,7 +2461,7 @@ export function UploadNestScreen({
                     }
 
                     setLinkingTask(null);
-                    setLinkingNestName(null);
+                    setLinkingNestGroupKey(null);
                     alert("Vínculo salvo com sucesso!");
                   }}
                   className="px-5 py-2 text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-xl transition shadow-md cursor-pointer"

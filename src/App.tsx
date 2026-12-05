@@ -80,6 +80,7 @@ import {
   Minimize,
 } from "lucide-react";
 import { useDatabase } from "./useDatabase";
+import { FaturamentoCsvImport } from "./BillingCsvImport";
 import {
   exceedsPlanningReservation,
   getAvailableQuantityAfterPlanningReservations,
@@ -1581,6 +1582,7 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [unit, setUnit] = useState("UN");
+  const [itemCategory, setItemCategory] = useState<"" | "MATERIA_PRIMA">("");
   const [basePrice, setBasePrice] = useState<number | "">("");
   const [productiveCost, setProductiveCost] = useState<number | "">("");
   const [productionPoints, setProductionPoints] = useState<number | "">("");
@@ -1779,6 +1781,8 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
     let idxName = 1;
     let idxPrice = 2;
     let idxPoints = 3;
+    let idxUnit = -1;
+    let idxCategory = -1;
 
     if (
       firstRowCols.includes("CÓDIGO") ||
@@ -1786,7 +1790,11 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
       firstRowCols.includes("CÓD. ITEM") ||
       firstRowCols.includes("PRODUTO") ||
       firstRowCols.includes("ITEM") ||
-      firstRowCols.includes("PEÇA")
+      firstRowCols.includes("PEÇA") ||
+      firstRowCols.includes("CATEGORIA") ||
+      firstRowCols.includes("UNIDADE") ||
+      firstRowCols.includes("CLASSIFICAÇÃO") ||
+      firstRowCols.includes("CLASSIFICACAO")
     ) {
       startIdx = 1;
       const getCol = (names: string[]) =>
@@ -1796,6 +1804,8 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
       idxName = getCol(["PRODUTO", "ITEM", "NOME", "PEÇA"]);
       idxPrice = getCol(["PREÇO", "PRECO", "VALOR"]);
       idxPoints = getCol(["PONTOS", "PONTUAÇÃO", "PONTUACAO"]);
+      idxUnit = getCol(["UNIDADE", "UNID", "UNIT"]);
+      idxCategory = getCol(["CATEGORIA", "CLASSIFICACAO", "CLASSIFICAÇÃO"]);
     }
 
     const updatedItems = [];
@@ -1817,6 +1827,11 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
       const rName = idxName >= 0 ? cols[idxName] : "";
       const rPriceStr = idxPrice >= 0 ? cols[idxPrice] : "";
       const rPointsStr = idxPoints >= 0 ? cols[idxPoints] : "";
+      const rUnit = idxUnit >= 0 ? cols[idxUnit] : "";
+      const rCategory = idxCategory >= 0 ? cols[idxCategory] : "";
+      const normalizedCategory = normalizeString(rCategory).replace(/[\s_-]+/g, "");
+      const importedCategory = normalizedCategory === "materiaprima" ? "MATERIA_PRIMA" : undefined;
+      if (rCategory && !importedCategory) validationWarnings.push(`Planilha Linha ${i + 1}: categoria "${rCategory}" não reconhecida; use Matéria-prima.`);
 
       if (!rCode && !rName) continue;
 
@@ -1849,6 +1864,8 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
           ...existing,
           code: rCode || existing.code,
           name: rName || existing.name,
+          unit: rUnit || existing.unit,
+          category: importedCategory || existing.category,
           basePrice: price !== undefined ? price : existing.basePrice,
           productionPoints:
             points !== undefined ? points : existing.productionPoints,
@@ -1866,6 +1883,8 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
             code: rCode,
             name: rName,
             notes: "",
+            unit: rUnit || undefined,
+            category: importedCategory,
             basePrice: price,
             productionPoints: points,
             type:
@@ -2034,6 +2053,7 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
             code,
             name,
             unit: unit || "UN",
+            category: itemCategory || "",
             basePrice: basePrice === "" ? undefined : basePrice,
             unitPrice: basePrice === "" ? undefined : basePrice,
             productiveCost: productiveCost === "" ? undefined : productiveCost,
@@ -2053,6 +2073,7 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
           name,
           notes: "",
           unit: unit || "UN",
+          category: itemCategory || "",
           basePrice: basePrice === "" ? undefined : basePrice,
           unitPrice: basePrice === "" ? undefined : basePrice,
           productiveCost: productiveCost === "" ? undefined : productiveCost,
@@ -2072,6 +2093,7 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
     setCode("");
     setName("");
     setUnit("UN");
+    setItemCategory("");
     setBasePrice("");
     setProductiveCost("");
     setProductionPoints("");
@@ -2086,6 +2108,7 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
     setCode(it.code);
     setName(it.name);
     setUnit(getItemUnit(it));
+    setItemCategory(it.category === "MATERIA_PRIMA" ? "MATERIA_PRIMA" : "");
     setBasePrice(it.basePrice !== undefined ? it.basePrice : "");
     setProductiveCost(it.productiveCost !== undefined ? it.productiveCost : "");
     setProductionPoints(
@@ -2633,6 +2656,7 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
             <ItemEditorContainer modal={isImperio && editingId !== null} onClose={() => {
               setEditingId(null);
               setCode(""); setName(""); setUnit("UN"); setBasePrice("");
+              setItemCategory("");
               setProductiveCost(""); setProductionPoints(""); setImageUrl("");
               setStandardCycles({}); setItemFluxos([]); setRequiresLaserCut(false);
             }}>
@@ -2692,6 +2716,15 @@ function ItensScreen({ db }: { db: ReturnType<typeof useDatabase> }) {
                 <option value="CX">CX (Caixa)</option>
               </select>
             </div>
+            {activeTab !== "EPIS" && (
+              <div>
+                <label className="mb-1 block text-xs font-bold text-gray-600">Categoria do estoque</label>
+                <select value={itemCategory} onChange={(event) => setItemCategory(event.target.value as typeof itemCategory)} className="w-full rounded border border-gray-300 bg-white p-2 text-sm focus:outline-none focus:ring-1 focus:ring-blue-500">
+                  <option value="">Sem classificação</option>
+                  <option value="MATERIA_PRIMA">Matéria-prima</option>
+                </select>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <div className="relative">
                 <span className="absolute left-3 top-2 text-gray-400 font-semibold text-sm">
@@ -3419,7 +3452,7 @@ function PedidosScreen({
   const handleStatusChange = React.useCallback((orderId: number, newStatus: any) => {
     setIsUpdating(orderId);
 
-    setTimeout(() => {
+    setTimeout(async () => {
       const orders = [...db.orders];
       const idx = orders.findIndex((o) => o.id === orderId);
       if (idx >= 0) {
@@ -3432,35 +3465,17 @@ function PedidosScreen({
           order.status !== "FATURADO" &&
           remainingToInvoice > 0
         ) {
-          const stockId = `${order.itemId}|${order.color}|${order.size}|${order.variation}|ACABADO`;
-          const currentStock = db.stocks.find((s) => s.id === stockId);
-
-          if (currentStock && exceedsPlanningReservation(currentStock, remainingToInvoice)) {
-            alert(planningReservationWarning(currentStock));
+          try {
+            await db.applyInvoicedStockExit({
+              order,
+              quantity: remainingToInvoice,
+              operationId: `invoice_${db.activeTenantId}_${order.id}_${order.totalQuantity}`,
+              operatorName: currentUser.name,
+            });
+          } catch (error) {
+            alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
             setIsUpdating(null);
             return;
-          }
-
-          if (currentStock) {
-            const newStock = {
-              ...currentStock,
-              quantity: Math.max(0, currentStock.quantity - remainingToInvoice),
-              reservedQuantity: Math.max(
-                0,
-                (currentStock.reservedQuantity || 0) - remainingToInvoice,
-              ),
-            };
-            db.updateStocks([newStock]);
-
-            db.addStockMovement?.({
-              itemId: order.itemId,
-              color: order.color,
-              size: order.size,
-              variation: order.variation,
-              quantity: remainingToInvoice,
-              type: "SAIDA",
-              description: `Faturamento Pedido #${order.orderCode || order.id}`,
-            });
           }
         }
 
@@ -3479,11 +3494,11 @@ function PedidosScreen({
           isActive: newStatus !== "FATURADO",
           isUrgent: newStatus === "FATURADO" ? false : order.isUrgent,
         };
-        db.updateOrders([orders[idx]]);
+        await db.updateOrders([orders[idx]]);
       }
       setIsUpdating(null);
     }, 400);
-  }, [db.orders, db.stocks, db.addStockMovement, db.updateStocks, db.updateOrders]);
+  }, [db.orders, db.applyInvoicedStockExit, db.updateOrders, db.activeTenantId, currentUser.name]);
 
   const groupedOrders = React.useMemo(() => {
     const map = new Map<string, typeof db.orders>();
@@ -4817,11 +4832,11 @@ function PedidosScreen({
           const stockId = `${dbItemId}|${item.color || "-"}|${item.size || "-"}|-|ACABADO`;
           const existingStock = db.stocks.find((stock) => stock.id === stockId);
           if (existingStock && exceedsPlanningReservation(existingStock, quantity)) {
-            throw new Error(planningReservationWarning(existingStock));
+            throw new Error(planningReservationWarning(existingStock, quantity));
           }
         }
 
-        await db.addOrder({
+        const createdOrder = {
           orderCode: orderCode,
           customerName: finalCustomerName,
           representativeName: o.representativeName || "",
@@ -4847,31 +4862,20 @@ function PedidosScreen({
           isActive: orderStatus !== "FATURADO",
           createdAt: Date.now(),
           customProductName: item.itemName,
-        });
+        };
+        const createdOrderId = await db.addOrder(createdOrder);
 
         if (orderStatus === "FATURADO" && dbItemId !== 0) {
-          const stockId = `${dbItemId}|${item.color || "-"}|${item.size || "-"}|-|ACABADO`;
-          const existingStock = db.stocks.find((s) => s.id === stockId);
-          if (existingStock) {
-            await db.updateStocks([
-              {
-                ...existingStock,
-                quantity: Math.max(0, existingStock.quantity - quantity),
-                reservedQuantity: Math.max(
-                  0,
-                  (existingStock.reservedQuantity || 0) - quantity,
-                ),
-              },
-            ]);
-            db.addStockMovement?.({
-              itemId: dbItemId,
-              color: item.color || "-",
-              size: item.size || "-",
-              variation: "-",
-              quantity: quantity,
-              type: "SAIDA",
-              description: `Dedução de estoque por importação direta de pedido FATURADO via PDF (${orderCode})`,
+          try {
+            await db.applyInvoicedStockExit({
+              order: { ...createdOrder, id: createdOrderId },
+              quantity,
+              operationId: `invoice_${db.activeTenantId}_${createdOrderId}_${quantity}`,
+              operatorName: currentUser.name,
             });
+          } catch (error) {
+            await db.deleteOrder(createdOrderId);
+            throw error;
           }
         }
 
@@ -5426,10 +5430,10 @@ function PedidosScreen({
     }
   };
 
-  const handleConfirmInvoice = () => {
+  const handleConfirmInvoice = async () => {
     if (!invoiceModalData) return;
     const { order: o, limit } = invoiceModalData;
-    const qty = parseInt(invoiceInput, 10);
+    const qty = parseFloat(invoiceInput.replace(",", "."));
 
     if (isNaN(qty) || qty <= 0 || qty > limit) {
       alert("Quantidade inválida. Deve ser maior que 0 e no máximo " + limit);
@@ -5438,9 +5442,10 @@ function PedidosScreen({
 
     const stockId = `${o.itemId}|${o.color}|${o.size}|${o.variation}|ACABADO`;
     const existingStock = db.stocks.find((s) => s.id === stockId);
+    let reservationToRelease: any;
 
     if (existingStock && exceedsPlanningReservation(existingStock, qty)) {
-      alert(planningReservationWarning(existingStock));
+      alert(planningReservationWarning(existingStock, qty));
       return;
     }
 
@@ -5471,38 +5476,7 @@ function PedidosScreen({
           setInvoiceModalData(null);
           setInvoiceInput("");
           return;
-        } else {
-          db.updateOrders([
-            {
-              ...primaryResOrder,
-              status: "PENDENTE",
-              packedQuantity: 0,
-            },
-          ]);
-
-          const nextReservedQty = Math.max(
-            0,
-            (existingStock.reservedQuantity || 0) -
-              (primaryResOrder.totalQuantity || 0),
-          );
-          db.updateStocks([
-            {
-              ...existingStock,
-              reservedQuantity: nextReservedQty,
-            },
-          ]);
-
-          db.addLogs([
-            {
-              id: Date.now() + 5,
-              orderId: primaryResOrder.id,
-              operatorId: currentUser.id,
-              timestamp: Date.now(),
-              durationMillis: 0,
-              customProductName: `Reserva desfeita (estoque direcionado para pedido ${o.orderCode})`,
-            },
-          ]);
-        }
+        } else reservationToRelease = primaryResOrder;
       }
     }
 
@@ -5512,7 +5486,20 @@ function PedidosScreen({
       ? ("FATURADO" as const)
       : (newInvoiced > 0 ? ("FATURADO_PARCIAL" as const) : (o.status || "PENDENTE"));
 
-    db.updateOrders([
+    try {
+      await db.applyInvoicedStockExit({
+        order: o,
+        quantity: qty,
+        operationId: `invoice_${db.activeTenantId}_${o.id}_${newInvoiced}`,
+        releaseSalesReservationQuantity: reservationToRelease?.totalQuantity || 0,
+        operatorName: currentUser.name,
+      });
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
+      return;
+    }
+
+    await db.updateOrders([
       {
         ...o,
         invoicedQuantity: newInvoiced,
@@ -5523,30 +5510,17 @@ function PedidosScreen({
       },
     ]);
 
-    if (existingStock) {
-      const newStockQty = Math.max(0, existingStock.quantity - qty);
-      const newReservedQty = Math.max(
-        0,
-        (existingStock.reservedQuantity || 0) - qty,
-      );
-      db.updateStocks([
-        {
-          ...existingStock,
-          quantity: newStockQty,
-          reservedQuantity: newReservedQty,
-        },
-      ]);
+    if (reservationToRelease) {
+      await db.updateOrders([{ ...reservationToRelease, status: "PENDENTE", packedQuantity: 0 }]);
+      await db.addLogs([{
+        id: Date.now() + 5,
+        orderId: reservationToRelease.id,
+        operatorId: currentUser.id,
+        timestamp: Date.now(),
+        durationMillis: 0,
+        customProductName: `Reserva desfeita (estoque direcionado para pedido ${o.orderCode})`,
+      }]);
     }
-
-    db.addStockMovement?.({
-      itemId: o.itemId,
-      color: o.color,
-      size: o.size,
-      variation: o.variation,
-      quantity: qty,
-      type: "SAIDA",
-      description: `Saída por faturamento do Pedido ${o.orderCode} (Cliente: ${o.customerName})`,
-    });
 
     db.addLogs([
       {
@@ -5615,7 +5589,7 @@ function PedidosScreen({
     for (const [stockId, quantity] of quantitiesByStock) {
       const stock = db.stocks.find((entry) => entry.id === stockId);
       if (stock && exceedsPlanningReservation(stock, quantity)) {
-        alert(planningReservationWarning(stock));
+        alert(planningReservationWarning(stock, quantity));
         return;
       }
     }
@@ -5628,14 +5602,15 @@ function PedidosScreen({
     const updatedOrders: any[] = [];
     const newLogs: any[] = [];
 
-    const stocksMapToUpdate = new Map<string, any>();
-    db.stocks.forEach((s: any) => {
-      stocksMapToUpdate.set(s.id, { ...s });
-    });
-
-    itemsWithQtyToInvoice.forEach((o: any, idx: number) => {
+    try {
+      for (const [idx, o] of itemsWithQtyToInvoice.entries()) {
       const qtyToInvoice = o.totalQuantity - (o.invoicedQuantity || 0);
-      const stockId = `${o.itemId}|${o.color}|${o.size}|${o.variation}|ACABADO`;
+      await db.applyInvoicedStockExit({
+        order: o,
+        quantity: qtyToInvoice,
+        operationId: `invoice_${db.activeTenantId}_${o.id}_${o.totalQuantity}`,
+        operatorName: currentUser.name,
+      });
 
       updatedOrders.push({
         ...o,
@@ -5644,28 +5619,6 @@ function PedidosScreen({
         isActive: false,
         isUrgent: false,
         _alreadyDeducted: true,
-      });
-
-      const existingStock = stocksMapToUpdate.get(stockId);
-      if (existingStock) {
-        existingStock.quantity = Math.max(
-          0,
-          existingStock.quantity - qtyToInvoice,
-        );
-        existingStock.reservedQuantity = Math.max(
-          0,
-          (existingStock.reservedQuantity || 0) - qtyToInvoice,
-        );
-      }
-
-      db.addStockMovement?.({
-        itemId: o.itemId,
-        color: o.color,
-        size: o.size,
-        variation: o.variation,
-        quantity: qtyToInvoice,
-        type: "SAIDA",
-        description: `Saída por faturamento total do Pedido ${o.orderCode} (Cliente: ${o.customerName})`,
       });
 
       newLogs.push({
@@ -5677,24 +5630,13 @@ function PedidosScreen({
         timestamp: Date.now(),
         durationMillis: 0,
       });
-    });
+      }
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
+      return;
+    }
 
     await db.updateOrders(updatedOrders);
-
-    const stocksArrToUpdate = Array.from(stocksMapToUpdate.values()).filter(
-      (s: any) => {
-        const originalStock = db.stocks.find((os: any) => os.id === s.id);
-        return (
-          originalStock &&
-          (originalStock.quantity !== s.quantity ||
-            originalStock.reservedQuantity !== s.reservedQuantity)
-        );
-      },
-    );
-
-    if (stocksArrToUpdate.length > 0) {
-      await db.updateStocks(stocksArrToUpdate);
-    }
 
     if (newLogs.length > 0) {
       await db.addLogs(newLogs);
@@ -5803,6 +5745,18 @@ function PedidosScreen({
 
     setIsUpdating(order.id);
     try {
+      const invoiceOperations = (await db.getStockOperationsForOrder(order.id)).filter((movement) =>
+        movement.operationId &&
+        movement.id === movement.operationId &&
+        movement.type === "SAIDA" &&
+        !movement.reversedByOperationId,
+      );
+      const usesOperationLedger = invoiceOperations.length > 0;
+      if (usesOperationLedger) {
+        for (const movement of invoiceOperations) {
+          await db.reverseStockOperation(movement.operationId!, movement);
+        }
+      }
       const stockUpdates = new Map<string, (typeof db.stocks)[number]>();
       const addStockBack = (
         stockId: string,
@@ -5838,17 +5792,19 @@ function PedidosScreen({
         });
       };
 
-      const productStockId = `${order.itemId}|${order.color}|${order.size}|${order.variation}|ACABADO`;
-      addStockBack(
-        productStockId,
-        order.itemId,
-        order.color,
-        order.size,
-        order.variation,
-        billedQuantity,
-        "ACABADO",
-        true,
-      );
+      if (!usesOperationLedger) {
+        const productStockId = `${order.itemId}|${order.color}|${order.size}|${order.variation}|ACABADO`;
+        addStockBack(
+          productStockId,
+          order.itemId,
+          order.color,
+          order.size,
+          order.variation,
+          billedQuantity,
+          "ACABADO",
+          true,
+        );
+      }
 
       const componentMovements: {
         itemId: number;
@@ -5859,7 +5815,7 @@ function PedidosScreen({
         type: "ENTRADA";
         description: string;
       }[] = [];
-      for (const component of item?.components || []) {
+      for (const component of usesOperationLedger ? [] : item?.components || []) {
         const componentQuantity = billedQuantity * component.quantity;
         const possibleStocks = db.stocks.filter(
           (stock) => stock.itemId === component.itemId,
@@ -5907,20 +5863,22 @@ function PedidosScreen({
       }
 
       const updatedStockEntries = Array.from(stockUpdates.values());
-      if (updatedStockEntries.length > 0) {
+      if (!usesOperationLedger && updatedStockEntries.length > 0) {
         await db.updateStocks(updatedStockEntries);
       }
-      await db.addStockMovement?.({
-        itemId: order.itemId,
-        color: order.color,
-        size: order.size,
-        variation: order.variation,
-        quantity: billedQuantity,
-        type: "ENTRADA",
-        description: `Estorno por cancelamento do faturamento do Pedido ${order.orderCode} (Cliente: ${order.customerName})`,
-      });
-      for (const movement of componentMovements) {
-        await db.addStockMovement?.(movement);
+      if (!usesOperationLedger) {
+        await db.addStockMovement?.({
+          itemId: order.itemId,
+          color: order.color,
+          size: order.size,
+          variation: order.variation,
+          quantity: billedQuantity,
+          type: "ENTRADA",
+          description: `Estorno por cancelamento do faturamento do Pedido ${order.orderCode} (Cliente: ${order.customerName})`,
+        });
+        for (const movement of componentMovements) {
+          await db.addStockMovement?.(movement);
+        }
       }
 
       if (order.status === "FATURADO" && order.laserAssignments?.length) {
@@ -6002,7 +5960,7 @@ function PedidosScreen({
     }
   };
 
-  const handleBatchInvoice = () => {
+  const handleBatchInvoice = async () => {
     if (selectedBatchInvoiceIds.length === 0) return;
 
     if (
@@ -6025,28 +5983,32 @@ function PedidosScreen({
     for (const [stockId, quantity] of quantitiesByStock) {
       const stock = db.stocks.find((entry) => entry.id === stockId);
       if (stock && exceedsPlanningReservation(stock, quantity)) {
-        alert(planningReservationWarning(stock));
+        alert(planningReservationWarning(stock, quantity));
         return;
       }
     }
 
     const updatedOrders: typeof db.orders = [];
-    const updatedStocksById = new Map<string, (typeof db.stocks)[number]>();
     const addedLogs: any[] = [];
 
-    selectedBatchInvoiceIds.forEach((id, idx) => {
+    try {
+    for (const [idx, id] of selectedBatchInvoiceIds.entries()) {
       const o = db.orders.find((ord) => ord.id === id);
-      if (!o || o.status !== "EMBALADO") return;
+      if (!o || o.status !== "EMBALADO") continue;
 
       const qty = o.totalQuantity - (o.invoicedQuantity || 0);
-      if (qty <= 0) return;
-
-      const stockId = `${o.itemId}|${o.color}|${o.size}|${o.variation}|ACABADO`;
-      const existingStock = db.stocks.find((s) => s.id === stockId);
+      if (qty <= 0) continue;
 
       const newInvoiced = (o.invoicedQuantity || 0) + qty;
       const isNowFaturado = true;
       const newStatus = "FATURADO" as const;
+
+      await db.applyInvoicedStockExit({
+        order: o,
+        quantity: qty,
+        operationId: `invoice_${db.activeTenantId}_${o.id}_${newInvoiced}`,
+        operatorName: currentUser.name,
+      });
 
       updatedOrders.push({
         ...o,
@@ -6055,30 +6017,6 @@ function PedidosScreen({
         isActive: false,
         isUrgent: false,
         _alreadyDeducted: true,
-      });
-
-      if (existingStock) {
-        const currentStock = updatedStocksById.get(stockId) || existingStock;
-        const newStockQty = Math.max(0, currentStock.quantity - qty);
-        const newReservedQty = Math.max(
-          0,
-          (currentStock.reservedQuantity || 0) - qty,
-        );
-        updatedStocksById.set(stockId, {
-          ...currentStock,
-          quantity: newStockQty,
-          reservedQuantity: newReservedQty,
-        });
-      }
-
-      db.addStockMovement?.({
-        itemId: o.itemId,
-        color: o.color,
-        size: o.size,
-        variation: o.variation,
-        quantity: qty,
-        type: "SAIDA",
-        description: `Saída por faturamento em LOTE do Pedido ${o.orderCode} (Cliente: ${o.customerName})`,
       });
 
       addedLogs.push({
@@ -6091,14 +6029,15 @@ function PedidosScreen({
         durationMillis: 0,
         customProductName: "Faturamento em Lote",
       });
-    });
+    }
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Não foi possível concluir o faturamento em lote.");
+      return;
+    }
 
     if (updatedOrders.length > 0) {
-      db.updateOrders(updatedOrders);
-      if (updatedStocksById.size > 0) {
-        db.updateStocks(Array.from(updatedStocksById.values()));
-      }
-      db.addLogs(addedLogs);
+      await db.updateOrders(updatedOrders);
+      await db.addLogs(addedLogs);
       setSelectedBatchInvoiceIds([]);
       alert(
         `Faturamento em lote concluído com sucesso para ${updatedOrders.length} pedido(s)!`,
@@ -7564,6 +7503,19 @@ function PedidosScreen({
                     </div>
                   )}
                 </div>
+
+                {!editingId &&
+                  currentUser.role === "GERENCIA" &&
+                  currentUser.tenantId === "imperio" &&
+                  db.activeTenantId === "imperio" && (
+                    <div className="flex justify-end mt-2">
+                      <FaturamentoCsvImport
+                        db={db}
+                        currentUser={currentUser}
+                        buttonClassName="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-2 px-3 rounded-lg shadow-xs transition text-xs flex items-center gap-2"
+                      />
+                    </div>
+                  )}
 
               {isBillingModalOpen && (
                 <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
@@ -12358,10 +12310,11 @@ function PedidosScreen({
                   </div>
                   <div className="flex flex-col gap-1">
                     <label className="text-xs text-gray-600 font-bold uppercase">
-                      Quantidade a Faturar (Máximo: {invoiceModalData.limit})
+                      Quantidade a Faturar ({getItemUnit(db.items.find((item) => item.id === invoiceModalData.order.itemId), invoiceModalData.order)}; máximo: {invoiceModalData.limit})
                     </label>
                     <input
                       type="number"
+                      step="any"
                       value={invoiceInput}
                       onChange={(e) => setInvoiceInput(e.target.value)}
                       className="border-2 border-emerald-500 rounded-lg p-2.5 text-2xl font-black bg-emerald-50 focus:outline-none w-full text-center text-emerald-900"
@@ -12379,7 +12332,7 @@ function PedidosScreen({
                   </button>
                   <button
                     onClick={() => {
-                      const qty = parseInt(invoiceInput, 10);
+                      const qty = parseFloat(invoiceInput.replace(",", "."));
                       if (isNaN(qty) || qty <= 0 || qty > invoiceModalData.limit) {
                         alert("Quantidade inválida. Deve ser maior que 0 e no máximo " + invoiceModalData.limit);
                         return;
@@ -12401,7 +12354,7 @@ function PedidosScreen({
                       Total de Peças Selecionadas
                     </span>
                     <span className="text-3xl font-black text-emerald-900 block tracking-tight">
-                      {parseInt(invoiceInput, 10) || 0} PEÇA(S)
+                      {parseFloat(invoiceInput.replace(",", ".")) || 0} {getItemUnit(db.items.find((item) => item.id === invoiceModalData.order.itemId), invoiceModalData.order)}
                     </span>
                   </div>
 
@@ -12421,7 +12374,7 @@ function PedidosScreen({
                   </div>
 
                   <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs leading-relaxed font-medium">
-                    ⚠️ <strong>Atenção:</strong> Confirme para processar o faturamento definitivo de <strong>{parseInt(invoiceInput, 10) || 0} peças</strong>. Esta ação atualizará o status do pedido e dará baixa automática no estoque.
+                    ⚠️ <strong>Atenção:</strong> Confirme para processar o faturamento definitivo de <strong>{parseFloat(invoiceInput.replace(",", ".")) || 0} {getItemUnit(db.items.find((item) => item.id === invoiceModalData.order.itemId), invoiceModalData.order)}</strong>. Esta ação atualizará o status do pedido e dará baixa automática no estoque.
                   </div>
                 </div>
 
@@ -13271,10 +13224,10 @@ function AdminScreen({
     representativeName: string;
   } | null>(null);
 
-  const handleConfirmInvoice = () => {
+  const handleConfirmInvoice = async () => {
     if (!invoiceModalData) return;
     const { order: o, limit } = invoiceModalData;
-    const qty = parseInt(invoiceInput, 10);
+    const qty = parseFloat(invoiceInput.replace(",", "."));
 
     if (isNaN(qty) || qty <= 0 || qty > limit) {
       alert("Quantidade inválida. Deve ser maior que 0 e no máximo " + limit);
@@ -13283,9 +13236,10 @@ function AdminScreen({
 
     const stockId = `${o.itemId}|${o.color}|${o.size}|${o.variation}|ACABADO`;
     const existingStock = db.stocks.find((s) => s.id === stockId);
+    let reservationToRelease: any;
 
     if (existingStock && exceedsPlanningReservation(existingStock, qty)) {
-      alert(planningReservationWarning(existingStock));
+      alert(planningReservationWarning(existingStock, qty));
       return;
     }
 
@@ -13315,38 +13269,7 @@ function AdminScreen({
           setInvoiceModalData(null);
           setInvoiceInput("");
           return;
-        } else {
-          db.updateOrders([
-            {
-              ...primaryResOrder,
-              status: "PENDENTE",
-              packedQuantity: 0,
-            },
-          ]);
-
-          const nextReservedQty = Math.max(
-            0,
-            (existingStock.reservedQuantity || 0) -
-              (primaryResOrder.totalQuantity || 0),
-          );
-          db.updateStocks([
-            {
-              ...existingStock,
-              reservedQuantity: nextReservedQty,
-            },
-          ]);
-
-          db.addLogs([
-            {
-              id: Date.now() + 5,
-              orderId: primaryResOrder.id,
-              operatorId: currentUser.id,
-              timestamp: Date.now(),
-              durationMillis: 0,
-              customProductName: `Reserva desfeita (estoque direcionado para pedido ${o.orderCode})`,
-            },
-          ]);
-        }
+        } else reservationToRelease = primaryResOrder;
       }
     }
 
@@ -13356,7 +13279,20 @@ function AdminScreen({
       ? ("FATURADO" as const)
       : (newInvoiced > 0 ? ("FATURADO_PARCIAL" as const) : (o.status || "PENDENTE"));
 
-    db.updateOrders([
+    try {
+      await db.applyInvoicedStockExit({
+        order: o,
+        quantity: qty,
+        operationId: `invoice_${db.activeTenantId}_${o.id}_${newInvoiced}`,
+        releaseSalesReservationQuantity: reservationToRelease?.totalQuantity || 0,
+        operatorName: currentUser.name,
+      });
+    } catch (error) {
+      alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
+      return;
+    }
+
+    await db.updateOrders([
       {
         ...o,
         invoicedQuantity: newInvoiced,
@@ -13367,30 +13303,17 @@ function AdminScreen({
       },
     ]);
 
-    if (existingStock) {
-      const newStockQty = Math.max(0, existingStock.quantity - qty);
-      const newReservedQty = Math.max(
-        0,
-        (existingStock.reservedQuantity || 0) - qty,
-      );
-      db.updateStocks([
-        {
-          ...existingStock,
-          quantity: newStockQty,
-          reservedQuantity: newReservedQty,
-        },
-      ]);
+    if (reservationToRelease) {
+      await db.updateOrders([{ ...reservationToRelease, status: "PENDENTE", packedQuantity: 0 }]);
+      await db.addLogs([{
+        id: Date.now() + 5,
+        orderId: reservationToRelease.id,
+        operatorId: currentUser.id,
+        timestamp: Date.now(),
+        durationMillis: 0,
+        customProductName: `Reserva desfeita (estoque direcionado para pedido ${o.orderCode})`,
+      }]);
     }
-
-    db.addStockMovement?.({
-      itemId: o.itemId,
-      color: o.color,
-      size: o.size,
-      variation: o.variation,
-      quantity: qty,
-      type: "SAIDA",
-      description: `Saída por faturamento do Pedido ${o.orderCode} (Cliente: ${o.customerName})`,
-    });
 
     db.addLogs([
       {
@@ -15111,10 +15034,11 @@ function AdminScreen({
                   </div>
                   <div className="flex flex-col gap-1">
                     <label className="text-xs text-gray-600 font-bold uppercase">
-                      Quantidade a Faturar (Máximo: {invoiceModalData.limit})
+                      Quantidade a Faturar ({getItemUnit(db.items.find((item) => item.id === invoiceModalData.order.itemId), invoiceModalData.order)}; máximo: {invoiceModalData.limit})
                     </label>
                     <input
                       type="number"
+                      step="any"
                       value={invoiceInput}
                       onChange={(e) => setInvoiceInput(e.target.value)}
                       className="border-2 border-emerald-500 rounded-lg p-2.5 text-2xl font-black bg-emerald-50 focus:outline-none w-full text-center text-emerald-900"
@@ -15132,7 +15056,7 @@ function AdminScreen({
                   </button>
                   <button
                     onClick={() => {
-                      const qty = parseInt(invoiceInput, 10);
+                      const qty = parseFloat(invoiceInput.replace(",", "."));
                       if (isNaN(qty) || qty <= 0 || qty > invoiceModalData.limit) {
                         alert("Quantidade inválida. Deve ser maior que 0 e no máximo " + invoiceModalData.limit);
                         return;
@@ -15154,7 +15078,7 @@ function AdminScreen({
                       Total de Peças Selecionadas
                     </span>
                     <span className="text-3xl font-black text-emerald-900 block tracking-tight">
-                      {parseInt(invoiceInput, 10) || 0} PEÇA(S)
+                      {parseFloat(invoiceInput.replace(",", ".")) || 0} {getItemUnit(db.items.find((item) => item.id === invoiceModalData.order.itemId), invoiceModalData.order)}
                     </span>
                   </div>
 
@@ -15174,7 +15098,7 @@ function AdminScreen({
                   </div>
 
                   <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs leading-relaxed font-medium">
-                    ⚠️ <strong>Atenção:</strong> Confirme para processar o faturamento definitivo de <strong>{parseInt(invoiceInput, 10) || 0} peças</strong>. Esta ação atualizará o status do pedido e dará baixa automática no estoque.
+                    ⚠️ <strong>Atenção:</strong> Confirme para processar o faturamento definitivo de <strong>{parseFloat(invoiceInput.replace(",", ".")) || 0} {getItemUnit(db.items.find((item) => item.id === invoiceModalData.order.itemId), invoiceModalData.order)}</strong>. Esta ação atualizará o status do pedido e dará baixa automática no estoque.
                   </div>
                 </div>
 
@@ -15562,61 +15486,27 @@ export default function App() {
             current.isActive,
         };
       });
-      const stocksToUpdate: any[] = [];
-
       for (const updated of list) {
         const current = db.orders.find((o) => o.id === updated.id);
         const isNowFaturado = updated.status === "FATURADO";
         const wasFaturado = current?.status === "FATURADO";
 
         if (isNowFaturado && !wasFaturado && !updated._alreadyDeducted) {
-          const stockId = `${updated.itemId}|${updated.color}|${updated.size}|${updated.variation}|ACABADO`;
-          const existingStock = db.stocks.find((s) => s.id === stockId);
-          const qtyToDeduct =
-            updated.totalQuantity || updated.invoicedQuantity || 0;
-
+          const qtyToDeduct = Math.max(0, Number(updated.invoicedQuantity || updated.totalQuantity || 0) - Number(current?.invoicedQuantity || 0));
           if (qtyToDeduct > 0) {
-            if (existingStock) {
-              const alreadyStagedIdx = stocksToUpdate.findIndex(
-                (s) => s.id === stockId,
-              );
-              if (alreadyStagedIdx >= 0) {
-                stocksToUpdate[alreadyStagedIdx].quantity = Math.max(
-                  0,
-                  stocksToUpdate[alreadyStagedIdx].quantity - qtyToDeduct,
-                );
-                stocksToUpdate[alreadyStagedIdx].reservedQuantity = Math.max(
-                  0,
-                  (stocksToUpdate[alreadyStagedIdx].reservedQuantity || 0) -
-                    qtyToDeduct,
-                );
-              } else {
-                stocksToUpdate.push({
-                  ...existingStock,
-                  quantity: Math.max(0, existingStock.quantity - qtyToDeduct),
-                  reservedQuantity: Math.max(
-                    0,
-                    (existingStock.reservedQuantity || 0) - qtyToDeduct,
-                  ),
-                });
-              }
+            try {
+              await db.applyInvoicedStockExit({
+                order: updated,
+                quantity: qtyToDeduct,
+                operationId: `invoice_${db.activeTenantId}_${updated.id}_${updated.invoicedQuantity || updated.totalQuantity}`,
+                operatorName: currentUser.name,
+              });
+            } catch (error) {
+              alert(error instanceof Error ? error.message : "Não foi possível baixar o saldo; o pedido não foi faturado.");
+              return;
             }
-
-            db.addStockMovement?.({
-              itemId: updated.itemId,
-              color: updated.color,
-              size: updated.size,
-              variation: updated.variation,
-              quantity: qtyToDeduct,
-              type: "SAIDA",
-              description: `Dedução de estoque por transição para FATURADO (Pedido ${updated.orderCode})`,
-            });
           }
         }
-      }
-
-      if (stocksToUpdate.length > 0) {
-        await db.updateStocks(stocksToUpdate);
       }
 
       // Deduct from laser cut stock if there are assigned laser parts
@@ -15676,15 +15566,18 @@ export default function App() {
         await db.updateNestTasks(updatedNestTasks);
       }
 
-      return originalUpdateOrders.current(list);
+      const updateResult = await originalUpdateOrders.current(list);
+      void db.syncProductionBatchFulfillment(list).catch((error) => {
+        console.error("Não foi possível atualizar a conclusão automática dos lotes:", error);
+      });
+      return updateResult;
     },
     [
       db.orders,
-      db.stocks,
-      db.updateStocks,
-      db.addStockMovement,
+      db.applyInvoicedStockExit,
       db.nestTasks,
       db.updateNestTasks,
+      db.syncProductionBatchFulfillment,
     ],
   );
 

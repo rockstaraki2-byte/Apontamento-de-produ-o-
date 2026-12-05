@@ -1,11 +1,33 @@
-import type { OrderImportPayload } from "./orderImportRules.js";
+import { isAllowedOrderImportSession, type OrderImportPayload } from "./orderImportRules.js";
 import { processOrderImport } from "./orderImportCore.js";
 import { FirestoreOrderImportRepository } from "./orderImportFirestore.js";
+import { getBearerToken, requireSession } from "./firebaseAdmin.js";
 
-function getBearerToken(req: any): string {
-  const header = String(req.headers?.authorization || "");
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : "";
+type OrderImportCaller =
+  | { type: "integration" }
+  | { type: "firebase"; uid: string };
+
+async function authenticateOrderImportCaller(req: any): Promise<
+  | { caller: OrderImportCaller }
+  | { status: 401 | 403; error: string }
+> {
+  const bearerToken = getBearerToken(req);
+  if (!bearerToken) return { status: 401, error: "NAO_AUTORIZADO" };
+
+  const expectedToken = process.env.ORDER_IMPORT_API_TOKEN || process.env.INTEGRATION_TOKEN;
+  if (expectedToken && bearerToken === expectedToken) {
+    return { caller: { type: "integration" } };
+  }
+
+  try {
+    const claims = await requireSession(req);
+    if (!isAllowedOrderImportSession(claims)) {
+      return { status: 403, error: "ACESSO_NEGADO" };
+    }
+    return { caller: { type: "firebase", uid: String(claims.uid) } };
+  } catch {
+    return { status: 401, error: "NAO_AUTORIZADO" };
+  }
 }
 
 function normalizePayload(body: any): OrderImportPayload {
@@ -21,18 +43,11 @@ export async function handleOrderImportHttp(req: any, res: any, forceDryRun = fa
     return res.status(405).json({ sucesso: false, erro: "METHOD_NOT_ALLOWED" });
   }
 
-  const expectedToken = process.env.ORDER_IMPORT_API_TOKEN || process.env.INTEGRATION_TOKEN;
-  if (!expectedToken) {
-    return res.status(503).json({
-      sucesso: false,
-      erro: "API_TOKEN_NAO_CONFIGURADO",
-      mensagem: "Configure ORDER_IMPORT_API_TOKEN no ambiente antes de habilitar a API.",
-    });
+  const authentication = await authenticateOrderImportCaller(req);
+  if ("status" in authentication) {
+    return res.status(authentication.status).json({ sucesso: false, erro: authentication.error });
   }
-
-  if (getBearerToken(req) !== expectedToken) {
-    return res.status(401).json({ sucesso: false, erro: "NAO_AUTORIZADO" });
-  }
+  const caller = authentication.caller;
 
   const payload = normalizePayload(req.body);
   const pedidos = Array.isArray(payload.pedidos) ? payload.pedidos : [];
@@ -54,15 +69,27 @@ export async function handleOrderImportHttp(req: any, res: any, forceDryRun = fa
 
   const urlDryRun = String(req.query?.dryRun || "").toLowerCase() === "true";
   const dryRun = forceDryRun || urlDryRun;
-  const tenantId = String(payload.tenantId || req.headers?.["x-tenant-id"] || "imperio").trim() || "imperio";
+  let tenantId: string;
+  if (caller.type === "firebase") {
+    const requestedTenantId = String(payload.tenantId || "").trim();
+    const headerTenantId = String(req.headers?.["x-tenant-id"] || "").trim();
+    if ((requestedTenantId && requestedTenantId !== "imperio") ||
+        (headerTenantId && headerTenantId !== "imperio")) {
+      return res.status(403).json({ sucesso: false, erro: "TENANT_NAO_AUTORIZADO" });
+    }
+    // Use the verified session tenant, never a tenant supplied by the caller.
+    tenantId = "imperio";
+  } else {
+    tenantId = String(payload.tenantId || req.headers?.["x-tenant-id"] || "imperio").trim() || "imperio";
+  }
   const allowedTenantId = String(process.env.ORDER_IMPORT_ALLOWED_TENANT_ID || "imperio").trim();
   if (tenantId !== allowedTenantId) {
     return res.status(403).json({ sucesso: false, erro: "TENANT_NAO_AUTORIZADO" });
   }
   const origem = String(payload.origem || "API").trim() || "API";
-  const solicitadoPor = String(
-    payload.solicitadoPor || req.headers?.["x-integration-user"] || "api-integration",
-  ).trim();
+  const solicitadoPor = caller.type === "firebase"
+    ? caller.uid
+    : String(payload.solicitadoPor || req.headers?.["x-integration-user"] || "api-integration").trim();
 
   try {
     const repository = new FirestoreOrderImportRepository();

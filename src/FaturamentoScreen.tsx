@@ -38,6 +38,7 @@ import {
   planningReservationWarning,
 } from "./stockAvailability";
 import { resolveCompanyInfo, CompanyLogo } from "./utils/companyUtils";
+import { FaturamentoCsvImport } from "./BillingCsvImport";
 
 // Simulated lightweight barcode SVG generator for labels
 function SimulatedBarcode({ code }: { code: string }) {
@@ -335,7 +336,7 @@ export function FaturamentoScreen({
     for (const [stockId, quantity] of outgoingByStock) {
       const stock = db.stocks.find((entry) => entry.id === stockId);
       if (stock && exceedsPlanningReservation(stock, quantity)) {
-        alert(planningReservationWarning(stock));
+        alert(planningReservationWarning(stock, quantity));
         return;
       }
     }
@@ -708,7 +709,7 @@ Isso concluirá as demandas e aplicará baixas no estoque de acabados.`;
         for (const [stockId, quantity] of outgoingByStock) {
           const stock = db.stocks.find((entry) => entry.id === stockId);
           if (stock && exceedsPlanningReservation(stock, quantity)) {
-            alert(planningReservationWarning(stock));
+            alert(planningReservationWarning(stock, quantity));
             return;
           }
         }
@@ -1427,6 +1428,7 @@ Isso concluirá as demandas e aplicará baixas no estoque de acabados.`;
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <FaturamentoCsvImport db={db} currentUser={currentUser} />
         </div>
       </div>
 

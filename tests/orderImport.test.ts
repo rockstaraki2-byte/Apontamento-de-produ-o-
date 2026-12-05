@@ -9,6 +9,7 @@ import {
   matchRepresentative,
   normalizeDeliveryDate,
   normalizePaymentTerms,
+  isAllowedOrderImportSession,
   resolveFiscalType,
   resolveRET,
   type CatalogSnapshot,
@@ -97,6 +98,14 @@ class FakeRepo implements OrderImportRepository {
 
 const meta = { tenantId: "imperio", origem: "TEKSYSTEM_PDF", solicitadoPor: "teste", now: fixedNow };
 
+test("sessão Firebase só autoriza GERENCIA no tenant imperio", () => {
+  assert.equal(isAllowedOrderImportSession({ uid: "gerente-1", role: "GERENCIA", tenantId: "imperio" }), true);
+  assert.equal(isAllowedOrderImportSession({ uid: "gerente-1", role: "GERENCIA", tenantId: "outro" }), false);
+  assert.equal(isAllowedOrderImportSession({ uid: "admin-1", role: "ADMIN", tenantId: "imperio" }), false);
+  assert.equal(isAllowedOrderImportSession({ uid: "gerente-1", role: "GERENCIA", tenantId: "global" }), false);
+  assert.equal(isAllowedOrderImportSession({ role: "GERENCIA", tenantId: "imperio" }), false);
+});
+
 test("1. pedido novo é criado", async () => {
   const repo = new FakeRepo();
   const result = await processOrderImport(repo, { pedidos: [baseOrder()] }, meta, false);
@@ -143,6 +152,18 @@ test("7. produto é localizado pelo código base removendo sufixo", () => {
   const result = matchProduct({ codigoOriginal: "2517.11", descricao: "outra" }, catalog.items);
   assert.equal(result.product?.id, 2517);
   assert.equal(result.identity.cor, "CINZA");
+});
+
+test("7b. produto tem prioridade sobre peça com o mesmo código", () => {
+  const result = matchProduct(
+    { codigoOriginal: "3145.3", codigoProduto: "3145" },
+    [
+      { id: 3145, code: "3145", name: "BASE DE APOIO COSTELA", type: "PRODUTO" },
+      { id: "peca-3145", code: "3145", name: "BASE DE APOIO COSTELA", type: "PECA" },
+    ],
+  );
+  assert.equal(result.product?.id, 3145);
+  assert.equal(result.identity.cor, "PRETO FOSCO");
 });
 
 test("8. produto é localizado pela descrição exata normalizada", () => {

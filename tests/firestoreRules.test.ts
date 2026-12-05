@@ -22,6 +22,27 @@ before(async () => {
     await setDoc(doc(db, "orders", "imperio-1"), { tenantId: "imperio" });
     await setDoc(doc(db, "orders", "other-1"), { tenantId: "empresa-teste" });
     await setDoc(doc(db, "orders", "missing-tenant"), { status: "PENDENTE" });
+    await setDoc(doc(db, "items", "1"), { id: 1, tenantId: "imperio" });
+    await setDoc(doc(db, "items", "2"), { id: 2, tenantId: "empresa-teste" });
+    await setDoc(doc(db, "items", "3"), { id: 3, tenantId: "imperio" });
+    await setDoc(doc(db, "stocks", "1|OUTROS|OUTROS|OUTROS|ACABADO"), {
+      id: "1|OUTROS|OUTROS|OUTROS|ACABADO", itemId: 1, quantity: 12, tenantId: "imperio",
+    });
+    await setDoc(doc(db, "stocks", "2|OUTROS|OUTROS|OUTROS|ACABADO"), {
+      id: "2|OUTROS|OUTROS|OUTROS|ACABADO", itemId: 2, quantity: 20, tenantId: "empresa-teste",
+    });
+    await setDoc(doc(db, "stock_movements", "imperio~synthetic~seed"), {
+      id: "imperio~synthetic~seed", tenantId: "imperio", quantity: 1,
+    });
+    await setDoc(doc(db, "stock_movements", "empresa-teste~synthetic~seed"), {
+      id: "empresa-teste~synthetic~seed", tenantId: "empresa-teste", quantity: 9,
+    });
+    await setDoc(doc(db, "stockLocations", "imperio-address"), {
+      id: "imperio-address", tenantId: "imperio", warehouse: "DEMO", aisle: "A", shelf: "01", position: "01",
+    });
+    await setDoc(doc(db, "stockLocations", "empresa-address"), {
+      id: "empresa-address", tenantId: "empresa-teste", warehouse: "DEMO", aisle: "B", shelf: "01", position: "01",
+    });
     await setDoc(doc(db, "maintenanceAssets", "imperio-compressor"), {
       id: "imperio-compressor", tenantId: "imperio", name: "Compressor 1", active: true,
     });
@@ -69,6 +90,33 @@ test("usuário Império só lê e grava documentos do próprio tenant", async ()
   await assertFails(getDoc(doc(db, "users", "gerencia")));
   await assertFails(getDoc(doc(db, "users", "raul")));
   await assertFails(setDoc(doc(db, "users", "gerencia"), { role: "ADMIN" }, { merge: true }));
+});
+
+test("transações de estoque podem verificar IDs novos sem revelar linhas de outra empresa", async () => {
+  const db = environment.authenticatedContext("operador", { tenantId: "imperio", role: "ESTOQUE" }).firestore();
+  await assertSucceeds(getDoc(doc(db, "stock_movements", "imperio~synthetic~seed")));
+  await assertFails(getDoc(doc(db, "stock_movements", "empresa-teste~synthetic~seed")));
+  await assertSucceeds(getDoc(doc(db, "stock_movements", "imperio~invoice~pedido-1")));
+  await assertFails(getDoc(doc(db, "stock_movements", "empresa-teste~invoice~pedido-1")));
+  await assertFails(getDoc(doc(db, "stock_movements", "movimento-legado-sem-tenant")));
+  await assertSucceeds(getDoc(doc(db, "stocks", "1|OUTROS|OUTROS|OUTROS|ACABADO")));
+  await assertFails(getDoc(doc(db, "stocks", "2|OUTROS|OUTROS|OUTROS|ACABADO")));
+  await assertSucceeds(getDoc(doc(db, "stocks", "3|OUTROS|OUTROS|OUTROS|ACABADO")));
+  await assertFails(getDoc(doc(db, "stocks", "2|INEXISTENTE|OUTROS|OUTROS|ACABADO")));
+  await assertFails(getDoc(doc(db, "stocks", "item-inexistente|OUTROS|OUTROS|OUTROS|ACABADO")));
+});
+
+test("endereços WMS ficam isolados por empresa", async () => {
+  const db = environment.authenticatedContext("operador", { tenantId: "imperio", role: "ESTOQUE" }).firestore();
+  await assertSucceeds(getDoc(doc(db, "stockLocations", "imperio-address")));
+  await assertFails(getDoc(doc(db, "stockLocations", "empresa-address")));
+  await assertSucceeds(getDocs(query(collection(db, "stockLocations"), where("tenantId", "==", "imperio"))));
+  await assertSucceeds(setDoc(doc(db, "stockLocations", "imperio-address-new"), {
+    id: "imperio-address-new", tenantId: "imperio", warehouse: "DEMO", aisle: "A", shelf: "02", position: "01",
+  }));
+  await assertFails(setDoc(doc(db, "stockLocations", "empresa-address-new"), {
+    id: "empresa-address-new", tenantId: "empresa-teste", warehouse: "DEMO", aisle: "B", shelf: "02", position: "01",
+  }));
 });
 
 test("lançamento de EPI cria e incrementa saldo sem ler um documento ausente", async () => {

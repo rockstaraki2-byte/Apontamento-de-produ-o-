@@ -44,6 +44,8 @@ export type Role =
 export interface NestTask {
   id: number;
   nestName: string;
+  /** Identificador da execução do nesting; diferente do nome, que pode ser reutilizado. */
+  nestGroupId?: string;
   partName: string;
   size: string;
   totalQuantity: number;
@@ -413,9 +415,13 @@ export function getTenantAllowedSubTabs(
 
 export interface Item {
   id: number;
+  tenantId?: string;
+  companyId?: string;
   code: string;
   name: string;
   notes: string;
+  /** Optional stock classification. Existing items remain unclassified until explicitly set. */
+  category?: string;
   basePrice?: number;
   unitPrice?: number;
   unit?: string;
@@ -521,7 +527,21 @@ export interface StockEntry {
   stage: "INTERMEDIARIO" | "ACABADO";
   declaredPackages?: number;
   measurementUnit?: string;
+  /** Addressed quantities are a subset of quantity; legacy balance without this map is unaddressed. */
+  locationBalances?: Record<string, number>;
   tenantId?: string;
+}
+
+export interface StockLocation {
+  id: string;
+  tenantId: string;
+  warehouse: string;
+  aisle: string;
+  shelf: string;
+  position: string;
+  normalizedKey: string;
+  createdAt: number;
+  createdBy?: string;
 }
 
 export interface Order {
@@ -962,6 +982,10 @@ export interface ProductionBatch {
   isGerenciaLote?: boolean;
   assignedOperatorIds?: string[];
   checkedOrderIds?: number[];
+  /** Marcações de conclusão feitas automaticamente por faturamento/embalagem. */
+  autoCompletedOrderIds?: number[];
+  autoCompletedByFulfillment?: boolean;
+  statusBeforeAutoCompletion?: "PENDENTE" | "EM_PRODUCAO";
   liberatedOrderIds?: number[];
 }
 
@@ -983,6 +1007,7 @@ export interface StockMovement {
   type: "ENTRADA" | "SAIDA";
   description: string;
   timestamp: number;
+  stage?: "INTERMEDIARIO" | "ACABADO";
   inventoryType?: "EPI" | "UNIFORME";
   uniformId?: string;
   purchaseOrderNumber?: string;
@@ -993,6 +1018,17 @@ export interface StockMovement {
   employeeId?: string;
   distributionId?: string;
   operatorName?: string;
+  operationId?: string;
+  operationFingerprint?: string;
+  movementKind?: "TRANSFERENCIA" | "ESTORNO";
+  sourceLocationId?: string;
+  destinationLocationId?: string;
+  reversalOfId?: string;
+  reversedByOperationId?: string;
+  referenceId?: string;
+  unit?: string;
+  locationAllocations?: { locationId: string; quantity: number }[];
+  reservationReleasedQuantity?: number;
   tenantId?: string;
 }
 

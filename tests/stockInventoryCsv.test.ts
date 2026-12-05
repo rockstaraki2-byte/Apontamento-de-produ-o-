@@ -14,6 +14,7 @@ const item: Item = {
   notes: "",
   type: "PRODUTO",
   unit: "PC",
+  category: "MATERIA_PRIMA",
 };
 
 const stock: StockEntry = {
@@ -71,5 +72,20 @@ describe("stock inventory CSV", () => {
     assert.equal(parseStockCountQuantity("0"), 0);
     assert.ok(Number.isNaN(parseStockCountQuantity("-1")));
     assert.ok(Number.isNaN(parseStockCountQuantity("abc")));
+  });
+
+  it("mantém compatibilidade com exportação de unidade e categoria sem alterar classificação no inventário", () => {
+    const csv = [
+      "ID_ESTOQUE;ID_ITEM;CODIGO;DESCRICAO;COR;TAMANHO;VARIACAO;ESTAGIO;QUANTIDADE_ATUAL;QUANTIDADE_CONTADA;UNIDADE;CATEGORIA",
+      '"42|PRETO|M|DIREITA|ACABADO";42;A-42;"Peça; especial";PRETO;M;DIREITA;ACABADO;10;8;PC;"Matéria-prima"',
+    ].join("\n");
+    const parsed = parseStockInventoryCsv(csv);
+    assert.equal(parsed.headers[parsed.headers.length - 2], "UNIDADE");
+    assert.equal(parsed.headers[parsed.headers.length - 1], "CATEGORIA");
+    const plan = buildStockCountImportPlan(parsed, [item], [stock]);
+    assert.equal(plan.errors.length, 0);
+    assert.equal(plan.adjustments[0].after, 8);
+    assert.equal(plan.adjustments[0].item.category, "MATERIA_PRIMA");
+    assert.equal(plan.adjustments[0].item.unit, "PC");
   });
 });
